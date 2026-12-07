@@ -18,33 +18,15 @@ NewSzxcn-Email 是一个可自建、可管理、带完整 Webmail 与管理后�
 
 ## 一键安装
 
-支持 Debian / Ubuntu 的 `amd64` 与 `arm64` 服务器。建议至少 2 核、2 GB 内存，并准备一个已解析到服务器的邮件主机名，例如 `mail.example.com`。
+推荐 Debian / Ubuntu，至少 2 核、2 GB 内存。准备好解析到服务器公网 IP 的邮件域名后，通过 SSH 执行：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zxyszx/NewSzxcn-Email/main/install.sh | sudo bash
 ```
 
-已使用 `root` 登录时，也可以使用：
+选择“一键安装”，按提示填写域名和管理员信息，选择访问方式。等待安装完成，打开终端显示的后台地址，配置邮件 DNS 并测试收发。
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/zxyszx/NewSzxcn-Email/main/install.sh)
-```
-
-脚本会自动完成：
-
-- 安装或检查 Docker Engine 与 Docker Compose v2
-- 选择自动添加邮局必要端口规则，或保留现有防火墙由用户自行配置；不会清空已有防火墙规则
-- 分开确认邮件服务器域名和邮箱地址域名，创建唯一管理员邮箱；默认 `admin@邮箱地址域名`，回车自动生成 12 位密码，自定义密码最少 12 位
-- 选择自动 Nginx + SSL、宝塔/已有 Nginx 反代或 HTTP 测试模式
-- 自动模式使用官方 `acme.sh` 签发和续期证书，不会强制停止占用 80 端口的进程
-- 创建 `/opt/newszxcn-email` 持久化目录
-- 拉取 GHCR 镜像并启动邮件服务
-- 生成后台在线更新所需的内部鉴权令牌
-- 等待 Web 与 API 健康检查通过
-
-安装或恢复成功后，终端会一次显示邮箱登录地址、管理后台地址、邮局域名、管理员邮箱、安装时记录的密码和管理命令 `ns`。首次登录后，在后台添加邮件域名并按照 DNS 检测页配置记录。
-
-> 一键安装不会替你修改 DNS，也不能绕过云厂商对 25 端口的限制。公网收信前必须确认 25 端口可入站，公网发信前需确认 25 端口可出站。
+[查看完整安装步骤](docs/INSTALL.md) · [DNS 与端口要求](deploy/README.md#dns) · [宝塔反代与邮件证书](deploy/README.md#邮件客户端-tls-证书) · [安装后管理](docs/GUIDE.md#更新与运维)
 
 ## 更新与回滚
 
@@ -128,27 +110,13 @@ sudo newszxcn-email uninstall
 
 升级和重建容器不会删除这些目录。备份时应同时保存 `data`、`mail`、`dkim`、`certs` 与 `.env`。
 
-## 手动部署
+## 手动部署（进阶）
 
-需要自行控制 Compose 配置时：
+普通服务器推荐使用上面的一键安装。需要自行管理 Docker 时，请按 [完整手动部署说明](deploy/README.md#进阶手动部署整合镜像) 操作。
 
-```bash
-git clone https://github.com/zxyszx/NewSzxcn-Email.git
-cd NewSzxcn-Email/deploy
-cp .env.example .env
-# 编辑 .env
-docker compose pull
-docker compose up -d
-```
+手动部署需要自己设置更新令牌、实际安装目录、域名、管理员密码、HTTPS 反向代理和邮件证书；只复制 `.env.example` 后运行 Compose 会缺少必填配置。
 
-本地源码构建：
-
-```bash
-cd deploy
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
-```
-
-更完整的证书、外部 SMTP、Webhook 和排错说明见 [deploy/README.md](deploy/README.md)。
+源码构建、分组件部署及证书配置也集中在 [部署说明](deploy/README.md)，避免混用不同安装方式的命令。
 
 ## 技术栈
 

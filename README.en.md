@@ -59,7 +59,8 @@ Open TCP ports `25`, `80`, `443`, `465`, `587`, `993`, and `995` as needed. Publ
 ```bash
 git clone https://github.com/zxyszx/NewSzxcn-Email.git
 cd NewSzxcn-Email/deploy
-cp .env.example .env
+# First configure .env, LANQIN_UPDATE_TOKEN, the actual LANQIN_INSTALL_DIR,
+# data directories, HTTPS reverse proxy and mail certificates as described in deploy/README.md.
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 

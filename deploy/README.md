@@ -1,5 +1,7 @@
 # NewSzxcn Email Docker 部署说明
 
+新手请先阅读 [服务器安装步骤](../docs/INSTALL.md)。普通服务器推荐一键安装；下面的手动部署和源码构建供需要自行管理 Docker 的用户使用。
+
 ## 一键安装与更新
 
 推荐直接使用仓库根目录的管理脚本：
@@ -10,16 +12,16 @@ curl -fsSL https://raw.githubusercontent.com/zxyszx/NewSzxcn-Email/main/install.
 
 后续操作：
 
-```bash
-sudo newszxcn-email update
-sudo newszxcn-email status
-sudo newszxcn-email logs
-sudo newszxcn-email rollback
-sudo newszxcn-email guide
-sudo newszxcn-email credentials
-sudo newszxcn-email reset-password
-sudo newszxcn-email reset-2fa
-```
+| 命令 | 用途与提示 |
+| --- | --- |
+| `sudo newszxcn-email update` | 更新到最新版；更新前备份，更新失败自动回滚。 |
+| `sudo newszxcn-email status` | 查看容器运行状态和健康检查结果。 |
+| `sudo newszxcn-email logs` | 持续查看运行日志，排查故障；按 Ctrl+C 退出查看。 |
+| `sudo newszxcn-email rollback` | 先备份当前数据库，再恢复上次更新前的镜像、数据库和配置；会回退数据库数据。 |
+| `sudo newszxcn-email guide` | 查看当前安装信息及后台配置指南。 |
+| `sudo newszxcn-email credentials` | 显示管理员登录信息和记录密码；网页改密后记录可能失效，请勿公开。 |
+| `sudo newszxcn-email reset-password` | 重置管理员密码，并同步其名下邮箱的 SMTP/IMAP 密码。 |
+| `sudo newszxcn-email reset-2fa` | 管理员无法通过双因素认证时使用；关闭管理员 2FA，登录后请重新绑定。 |
 
 一键安装会把配置和数据放在 `/opt/newszxcn-email`，并部署项目自带的受控更新服务。该服务不映射公网端口，仅接受带随机令牌的容器内请求；后台“立即更新”也只允许超级管理员执行。旧安装执行一次 `sudo newszxcn-email update` 后会自动重建原 Watchtower 服务并切换到新更新器。
 
@@ -42,32 +44,52 @@ cd /opt/newszxcn-email && docker compose logs --tail=200 updater
 
 菜单可查看安装或最近一次命令行重置时记录的管理员登录信息，也可单独重置唯一管理员的统一登录密码。密码采用 bcrypt 哈希，无法从数据库反向解密；网页修改密码后，脚本中的记录可能已经失效。命令行重置前会备份并校验数据库，同时同步该管理员名下邮箱的 SMTP/IMAP 密码，不会修改普通用户或其邮箱。唯一管理员 2FA 锁死时可使用 `sudo newszxcn-email reset-2fa` 应急关闭。
 
-## 最简单部署：单容器镜像版
+## 进阶：手动部署整合镜像
 
-服务器上不需要源码构建，只要 `docker-compose.yml` 和 `.env` 即可。
+需要已安装 Docker Engine、Docker Compose v2，并能使用 `git` 和 `openssl`。如无现成的 HTTPS 反向代理，建议直接使用前面的一键安装。
+
+首次安装，在服务器执行：
 
 ```bash
-cd deploy
+git clone https://github.com/zxyszx/NewSzxcn-Email.git
+cd NewSzxcn-Email/deploy
 cp .env.example .env
-# 修改 LANQIN_PUBLIC_HOSTNAME / LANQIN_PUBLIC_BASE_URL / LANQIN_MAIL_DOMAIN / LANQIN_ADMIN_EMAIL / LANQIN_ADMIN_PASSWORD
+pwd
+openssl rand -hex 24
+```
+
+`pwd` 显示当前部署目录；`openssl` 生成更新令牌。编辑 `.env`，至少修改下列配置：
+
+| 配置 | 填写内容 |
+| --- | --- |
+| `LANQIN_INSTALL_DIR` | 上面 `pwd` 输出的绝对路径，必须是本机实际的 Compose 所在目录 |
+| `LANQIN_UPDATE_TOKEN` | 上面生成的随机令牌，不要公开 |
+| `LANQIN_PUBLIC_HOSTNAME` | 例如 `mail.example.com` |
+| `LANQIN_MAIL_DOMAIN` | 例如 `example.com` |
+| `LANQIN_ADMIN_EMAIL` | 例如 `admin@example.com` |
+| `LANQIN_ADMIN_PASSWORD` | 自己设置的强密码，不能保留示例密码 |
+| `LANQIN_PUBLIC_BASE_URL` | 例如 `https://mail.example.com` |
+| `LANQIN_HTTP_BIND` | 宿主机反代场景填 `127.0.0.1:8088` |
+
+给该域名配置 HTTPS 反向代理，目标为 `http://127.0.0.1:8088`。邮件客户端证书另按下文配置。然后启动：
+
+```bash
+mkdir -p data mail dkim certs backups
+chmod 600 .env
+docker compose config --quiet
 docker compose pull
 docker compose up -d
+docker compose ps
+curl --fail http://127.0.0.1:8088/healthz
 ```
 
-也可以使用脚本：
+出现错误时先处理错误，再继续。访问 HTTPS 后台、配置邮件 DNS 并测试收发，才算完成安装。仅启动容器并不代表域名、证书和公网邮件端口已经就绪。
 
-```bash
-cd deploy
-bash install.sh
-```
+已有安装不要重新执行 `cp .env.example .env`，以免覆盖原配置。迁移部署目录时，也需要同步修改 `LANQIN_INSTALL_DIR`。
 
-第一次执行会生成 `.env` 并提示你修改配置；修改完成后再次执行 `bash install.sh`。
+仓库内的 `deploy/install.sh` 只是根目录安装脚本的入口，会进入同一个安装菜单，默认安装到 `/opt/newszxcn-email`。它不是在当前目录“生成 .env 后再运行一次”的旧流程；手动 Compose 安装与一键安装应选择其一。
 
-默认只启动一个业务容器：
-
-```text
-lanqin-email
-```
+整合部署包含 `lanqin-email` 业务容器和独立的 `updater` 更新器容器。
 
 容器内部包含：
 
@@ -127,7 +149,7 @@ echo "<github_token>" | docker login ghcr.io -u <github_user> --password-stdin
 
 ```bash
 cd deploy
-cp .env.example .env
+# 先按上面的手动部署步骤准备 .env、目录、反向代理和证书。
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
@@ -135,7 +157,11 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 ## 可选：多容器调试部署
 
-如果需要分别查看 Postfix / Dovecot / Rspamd 日志，可以使用 stack 编排。
+如果需要分别管理各组件，可以使用 stack 编排。它不使用整合部署的更新器，不能套用一键安装的更新、修复或证书管理命令。
+
+先在 `deploy` 中准备 `.env`，修改域名和管理员密码；配置 `deploy/nginx/default.conf` 对应的访问方式。生产使用还需分别为 API、Postfix、Dovecot 挂载证书，参照 stack 文件中的注释。未配置真实证书时不要认为 465/587 已启用。默认 stack 仅提供 HTTP，HTTPS 需要自行配置。
+
+API 内部提交邮件到 `postfix:25`，中继用户名留空；第三方客户端认证使用域名的 465/587。
 
 拉取镜像版：
 
@@ -277,7 +303,7 @@ Split stack 使用 `docker-compose.stack.yml` 时，API 容器默认会把 `LANQ
 docker compose exec lanqin-email supervisorctl status
 docker compose exec lanqin-email postconf -M smtp/inet
 # SMTP 提交 465/587 由 LanQin API 提供，不再由 Postfix 监听。
-docker compose exec lanqin-email sqlite3 /data/lanqin.db "select key,value from system_settings where key like 'smtp%' order by key;"
+docker compose exec lanqin-email sqlite3 /data/lanqin.db "select key,value from system_settings where key in ('smtpHost','smtpPort','smtpRequireTls','smtpRelayProviders','smtpDirectHost','smtpDirectPort') order by key;"
 docker compose exec lanqin-email sqlite3 /data/lanqin.db "select status,attempt_count,last_error from send_queue order by created_at desc limit 10;"
 docker compose logs --tail=200 lanqin-email
 ```

@@ -2,19 +2,9 @@
 
 本指南介绍 NewSzxcn Email 的安装入口、首次配置、邮箱申请、无人收件、SSL 证书和日常更新。管理员密码等敏感信息不会保存在本文档中。
 
-## 一键安装
+## 服务器安装
 
-建议使用 Debian 或 Ubuntu，并提前准备一个已经解析到服务器的邮件主机名，例如 
-`mail.example.com =>192.168.1.1`。
-
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/zxyszx/NewSzxcn-Email/main/install.sh)
-```
-
-安装脚本会依次询问防火墙配置和邮件服务器域名，自动检测邮箱地址域名，再让你选择默认 `admin` 前缀或自定义管理员邮箱前缀，最后输入密码并选择 Web 部署方式。例如输入服务器域名 `mail.newszxcn.com`，确认检测结果 `@newszxcn.com`，选择 `1. 使用默认前缀 admin` 会创建 `admin@newszxcn.com`；选择 `2. 自定义管理员邮箱前缀` 后才需要输入邮箱账号前缀。选择“自动配置 Nginx + SSL”时，脚本会安装 Nginx，并使用官方 `acme.sh` 申请 Let's Encrypt 证书。
-
-安装完成后，请记录终端汇总中显示的邮箱地址、后台地址、邮局域名、管理员邮箱和初始密码。初始密码仅在安装时显示；如果以后在后台修改密码，请以新密码为准。已安装系统再次运行安装命令只会重建运行环境并保留全部数据。
+首次安装请按 [服务器安装步骤](INSTALL.md) 操作。安装以外的配置和维护说明见下文。
 
 ## 登录入口
 
@@ -115,18 +105,18 @@ sudo ns
 
 常用命令：
 
-```bash
-sudo newszxcn-email update
-sudo newszxcn-email status
-sudo newszxcn-email restart
-sudo newszxcn-email logs
-sudo newszxcn-email certificate
-sudo newszxcn-email rollback
-sudo newszxcn-email guide
-sudo newszxcn-email credentials
-sudo newszxcn-email reset-password
-sudo newszxcn-email reset-2fa
-```
+| 命令 | 用途与提示 |
+| --- | --- |
+| `sudo newszxcn-email update` | 更新到最新版；更新前备份，更新失败自动回滚。 |
+| `sudo newszxcn-email status` | 查看容器运行状态和健康检查结果。 |
+| `sudo newszxcn-email restart` | 重启服务并重载 Nginx，期间访问可能短暂中断。 |
+| `sudo newszxcn-email logs` | 持续查看运行日志，排查故障；按 Ctrl+C 退出查看。 |
+| `sudo newszxcn-email certificate` | 申请或续期 SSL 证书，仅适用于自动 Nginx + SSL 模式。 |
+| `sudo newszxcn-email rollback` | 先备份当前数据库，再恢复上次更新前的镜像、数据库和配置；会回退数据库数据。 |
+| `sudo newszxcn-email guide` | 查看当前安装信息及后台配置指南。 |
+| `sudo newszxcn-email credentials` | 显示管理员登录信息和记录密码；网页改密后记录可能失效，请勿公开。 |
+| `sudo newszxcn-email reset-password` | 重置管理员密码，并同步其名下邮箱的 SMTP/IMAP 密码。 |
+| `sudo newszxcn-email reset-2fa` | 管理员无法通过双因素认证时使用；关闭管理员 2FA，登录后请重新绑定。 |
 
 命令行更新会创建完整回滚快照、校验 SQLite 数据库备份、将当前镜像保留为 `rollback-previous`、拉取最新镜像并执行健康检查。新版本健康后才会清理本项目无标签旧镜像；失败时立即恢复旧镜像且不会清理。`rollback` 命令会先备份当前数据库并要求确认，然后恢复上次更新前的镜像、数据库、Compose、环境、安装脚本和 Nginx 配置。CLI 与后台更新共用更新锁，回滚镜像会保持锁定，直到下一次确认正常的更新替换它。
 
