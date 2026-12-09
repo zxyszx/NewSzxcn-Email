@@ -80,12 +80,15 @@ ensure_docker() {
 }
 
 compose() {
-  local runtime_image=""
+  local runtime_image="" update_target_image=""
   if [[ -s "${RUNTIME_IMAGE_PIN}" ]]; then
     runtime_image="$(tr -d '\r\n' < "${RUNTIME_IMAGE_PIN}")"
   fi
   if [[ -n "${runtime_image}" ]]; then
-    LANQIN_IMAGE="${runtime_image}" docker compose --project-directory "${INSTALL_DIR}" -f "${INSTALL_DIR}/docker-compose.yml" "$@"
+    # A snapshot pins only the running app, never the updater's download target.
+    update_target_image="${LANQIN_UPDATE_TARGET_IMAGE:-$(env_value LANQIN_IMAGE || true)}"
+    update_target_image="${update_target_image:-ghcr.io/zxyszx/newszxcn-email:latest}"
+    LANQIN_UPDATE_TARGET_IMAGE="${update_target_image}" LANQIN_IMAGE="${runtime_image}" docker compose --project-directory "${INSTALL_DIR}" -f "${INSTALL_DIR}/docker-compose.yml" "$@"
   else
     docker compose --project-directory "${INSTALL_DIR}" -f "${INSTALL_DIR}/docker-compose.yml" "$@"
   fi

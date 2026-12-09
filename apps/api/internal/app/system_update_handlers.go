@@ -247,12 +247,21 @@ func (a *App) triggerUpdateService(ctx context.Context) error {
 }
 
 func (a *App) scheduleUpdateService(currentVersion, targetVersion string) {
+	a.updateDispatchMu.Lock()
+	started := time.Now().UTC()
+	a.updateDispatchStarted, a.updateDispatchFailed = started, false
+	a.updateDispatchMu.Unlock()
 	go func() {
 		// Let the accepted response reach the browser before the updater replaces this container.
 		time.Sleep(250 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		if err := a.triggerUpdateService(ctx); err != nil {
+			a.updateDispatchMu.Lock()
+			if a.updateDispatchStarted.Equal(started) {
+				a.updateDispatchFailed = true
+			}
+			a.updateDispatchMu.Unlock()
 			a.log.Error("run scheduled system update", "error", err, "from", currentVersion, "to", targetVersion)
 		}
 	}()

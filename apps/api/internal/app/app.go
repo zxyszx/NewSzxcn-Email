@@ -48,6 +48,10 @@ type App struct {
 	backupMu           sync.Mutex
 	backupJob          *backupJob
 	backupTransfers    map[string]*backupTransfer
+
+	updateDispatchMu      sync.RWMutex
+	updateDispatchStarted time.Time
+	updateDispatchFailed  bool
 }
 
 const (

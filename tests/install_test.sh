@@ -760,12 +760,17 @@ test_compose_runtime_image_pin() (
   mkdir -p "${INSTALL_DIR}"
   printf 'services: {}\n' > "${INSTALL_DIR}/docker-compose.yml"
   printf 'sha256:rollback-image\n' > "${RUNTIME_IMAGE_PIN}"
+  printf 'LANQIN_IMAGE=ghcr.io/example/mail:latest\n' > "${INSTALL_DIR}/.env"
   docker() {
     printf '%s|%s\n' "${LANQIN_IMAGE:-}" "$*" >> "${calls}"
+    printf '%s\n' "${LANQIN_UPDATE_TARGET_IMAGE:-}" > "${temp_dir}/update-target"
   }
 
   compose ps
   grep -Fq 'sha256:rollback-image|compose ' "${calls}" || fail_test "rollback image pin was not applied to Compose"
+  assert_eq "ghcr.io/example/mail:latest" "$(cat "${temp_dir}/update-target")" "updater target must not inherit runtime digest"
+  LANQIN_UPDATE_TARGET_IMAGE="ghcr.io/example/mail:stable" compose ps
+  assert_eq "ghcr.io/example/mail:stable" "$(cat "${temp_dir}/update-target")" "explicit updater target"
   clear_runtime_image_pin
   compose ps
   [[ "$(tail -n 1 "${calls}" | cut -d '|' -f 1)" == "" ]] || fail_test "cleared image pin still affected Compose"

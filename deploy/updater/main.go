@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -69,9 +70,24 @@ type config struct {
 }
 
 type updater struct {
-	cfg    config
-	runner commandRunner
-	log    *log.Logger
+	cfg      config
+	runner   commandRunner
+	log      *log.Logger
+	statusMu sync.RWMutex
+	status   updateStatus
+}
+
+// Status contains only public progress; command output can contain credentials.
+type updateStatus struct {
+	Stage     string    `json:"stage"`
+	StartedAt time.Time `json:"startedAt"`
+	Message   string    `json:"message"`
+}
+
+func (u *updater) setStage(stage, message string) {
+	u.statusMu.Lock()
+	defer u.statusMu.Unlock()
+	u.status.Stage, u.status.Message = stage, message
 }
 
 type updateResult struct {
@@ -139,13 +155,24 @@ func envInt(key string, fallback int) int {
 }
 
 func (u *updater) handleUpdate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
 	providedToken := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if u.cfg.Token == "" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || len(providedToken) != len(u.cfg.Token) || subtle.ConstantTimeCompare([]byte(providedToken), []byte(u.cfg.Token)) != 1 {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if r.Method == http.MethodGet {
+		u.statusMu.RLock()
+		status := u.status
+		u.statusMu.RUnlock()
+		if status.Stage == "" {
+			status.Stage = "idle"
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, status)
 		return
 	}
 	err := u.startUpdate()
@@ -167,15 +194,33 @@ func (u *updater) startUpdate() error {
 	if err != nil {
 		return err
 	}
+	u.statusMu.Lock()
+	u.status = updateStatus{Stage: "preparing", StartedAt: time.Now().UTC(), Message: "正在保留旧版本"}
+	u.statusMu.Unlock()
 	go func() {
 		defer releaseFileLock(lock)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 		result, updateErr := u.updateLocked(ctx)
 		if updateErr != nil {
+			u.statusMu.RLock()
+			stage := u.status.Stage
+			u.statusMu.RUnlock()
+			message := "更新未完成，请在服务器查看更新日志"
+			if stage == "preparing" {
+				message = "保留旧版本失败，请检查更新镜像配置和磁盘空间"
+			}
+			if stage == "pulling" {
+				message = "下载新版本失败，请检查服务器网络和镜像仓库连接"
+			}
+			if result.RolledBack && result.CurrentImage != "" {
+				message = "新版本启动失败，已恢复旧版本"
+			}
+			u.setStage("failed", message)
 			u.log.Printf("update failed: %v (rolled_back=%t current=%s)", updateErr, result.RolledBack, shortID(result.CurrentImage))
 			return
 		}
+		u.setStage("completed", "更新执行完成，正在核对运行版本")
 		u.log.Printf("update completed (updated=%t current=%s deleted=%v)", result.Updated, shortID(result.CurrentImage), result.DeletedImages)
 	}()
 	return nil
@@ -205,6 +250,7 @@ func (u *updater) updateLocked(ctx context.Context) (updateResult, error) {
 	}
 	u.log.Printf("preserved current image %s as %s", shortID(previous), result.RollbackImageRef)
 
+	u.setStage("pulling", "正在下载新版本，耗时取决于服务器网络")
 	if _, err := u.runner.Run(ctx, nil, "docker", "image", "pull", u.cfg.TargetImage); err != nil {
 		return result, fmt.Errorf("pull target image: %w", err)
 	}
@@ -219,9 +265,11 @@ func (u *updater) updateLocked(ctx context.Context) (updateResult, error) {
 		return result, nil
 	}
 
+	u.setStage("restarting", "正在切换到新版本")
 	if err := u.composeUp(ctx, u.cfg.TargetImage); err != nil {
 		return u.rollback(ctx, result, fmt.Errorf("start target image: %w", err))
 	}
+	u.setStage("checking", "正在检查新版本服务是否正常")
 	if err := u.waitHealthy(ctx); err != nil {
 		return u.rollback(ctx, result, fmt.Errorf("target health check: %w", err))
 	}
@@ -245,6 +293,7 @@ func (u *updater) updateLocked(ctx context.Context) (updateResult, error) {
 }
 
 func (u *updater) rollback(ctx context.Context, result updateResult, cause error) (updateResult, error) {
+	u.setStage("rolling_back", "新版本启动异常，正在恢复旧版本")
 	u.log.Printf("new image failed; restoring %s", result.RollbackImageRef)
 	result.RolledBack = true
 	if err := u.composeUp(ctx, result.RollbackImageRef); err != nil {

@@ -54,6 +54,7 @@ function ProtectedContent() {
   const location = useLocation()
   const logout = useLogout()
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
+  const [versionTriggerTarget, setVersionTriggerTarget] = React.useState<HTMLDivElement | null>(null)
   const themeMountedRef = React.useRef(false)
   const user = me.data!.user
   const isMailRoute = location.pathname === "/" || location.pathname.startsWith("/mail")
@@ -111,7 +112,7 @@ function ProtectedContent() {
               {darkMode ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
             </Button>
           </div>
-          {isAdminRoute && <SystemVersionDialog className="ml-10" />}
+          {isAdminRoute && <div ref={setVersionTriggerTarget} />}
         </SidebarHeader>
         <SidebarContent>
           {isAdminRoute && visibleAdminSections.length > 0 && (
@@ -150,6 +151,7 @@ function ProtectedContent() {
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>
+      {isAdminRoute && <SystemVersionDialog className="ml-10" triggerContainer={versionTriggerTarget} />}
       <SidebarInset>
         <div className="admin-workspace-surface flex min-h-svh flex-col bg-muted/20">
           <div className="flex h-12 items-center gap-3 border-b bg-background px-3 md:hidden">

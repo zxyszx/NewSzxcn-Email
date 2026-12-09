@@ -31,7 +31,7 @@ services:
     environment:
       WATCHTOWER_HTTP_API_TOKEN: ${LANQIN_UPDATE_TOKEN:?请在 .env 设置 LANQIN_UPDATE_TOKEN}
       LANQIN_INSTALL_DIR: ${LANQIN_INSTALL_DIR:-/opt/newszxcn-email}
-      LANQIN_TARGET_IMAGE: ${LANQIN_IMAGE:-ghcr.io/zxyszx/newszxcn-email:latest}
+      LANQIN_TARGET_IMAGE: ${LANQIN_UPDATE_TARGET_IMAGE:-${LANQIN_IMAGE:-ghcr.io/zxyszx/newszxcn-email:latest}}
       LANQIN_UPDATE_HEALTH_URL: http://lanqin-email/healthz
       LANQIN_UPDATE_HEALTH_SECONDS: ${LANQIN_UPDATE_HEALTH_SECONDS:-90}
     volumes:

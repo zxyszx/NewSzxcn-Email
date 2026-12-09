@@ -244,3 +244,59 @@ func TestHTTPUpdateIsAcceptedBeforeContainerReplacement(t *testing.T) {
 		t.Fatal("accepted update did not complete in the background")
 	}
 }
+
+func TestStatusRequiresTokenAndDoesNotRunDocker(t *testing.T) {
+	fake := newFakeDocker("sha256:good")
+	u := testUpdater(t, fake, "http://127.0.0.1")
+	u.cfg.Token = "private-token"
+	for _, token := range []string{"", "wrong", "private-token"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/update", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		u.handleUpdate(w, req)
+		if token != "private-token" {
+			if w.Code != http.StatusUnauthorized {
+				t.Fatal(w.Code)
+			}
+			continue
+		}
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"stage":"idle"`) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	if len(fake.commands) != 0 {
+		t.Fatal("status request ran Docker")
+	}
+}
+
+type failPullRunner struct{ commandRunner }
+
+func (r failPullRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (string, error) {
+	if strings.HasPrefix(strings.Join(args, " "), "image pull ") {
+		return "", errors.New("private-registry-password")
+	}
+	return r.commandRunner.Run(ctx, env, name, args...)
+}
+
+func TestAsyncFailureStatusIsSanitized(t *testing.T) {
+	fake := newFakeDocker("sha256:good")
+	u := testUpdater(t, fake, "http://127.0.0.1")
+	u.runner = failPullRunner{fake}
+	if err := u.startUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		u.statusMu.RLock()
+		status := u.status
+		u.statusMu.RUnlock()
+		if status.Stage == "failed" {
+			if status.StartedAt.IsZero() || !strings.Contains(status.Message, "下载") || strings.Contains(status.Message, "password") {
+				t.Fatalf("unsafe or incorrect status: %+v", status)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("failed task was not observable")
+}
