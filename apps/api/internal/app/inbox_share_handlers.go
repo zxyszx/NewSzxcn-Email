@@ -338,7 +338,10 @@ func (a *App) sharedInboxFromRequest(r *http.Request) (inboxShareRecord, error) 
 		return share, err
 	}
 	owner, err := a.userByID(r.Context(), share.OwnerID)
-	if err != nil || owner.Disabled || !userHasPermission(owner, PermissionInboxShare) {
+	if err != nil {
+		return inboxShareRecord{}, err
+	}
+	if owner.Disabled || !userHasPermission(owner, PermissionInboxShare) {
 		return inboxShareRecord{}, sql.ErrNoRows
 	}
 	share.FolderIDs = jsonDecodeSlice(foldersJSON)
@@ -367,7 +370,7 @@ func (a *App) handleSharedInboxMessages(w http.ResponseWriter, r *http.Request) 
 	setSharedInboxHeaders(w)
 	share, err := a.sharedInboxFromRequest(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, "shared inbox not found")
+		a.sharedInboxLookupError(w, err, "shared inbox not found")
 		return
 	}
 	offset, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("cursor")))
@@ -406,6 +409,10 @@ func (a *App) handleSharedInboxMessages(w http.ResponseWriter, r *http.Request) 
 		item.HasAttachments = intBool(hasAttachments)
 		items = append(items, item)
 	}
+	if err := rows.Err(); err != nil {
+		a.authenticationUnavailable(w, "shared_messages", err)
+		return
+	}
 	response := map[string]any{"items": items, "mailboxAddress": share.MailboxAddress, "windowMinutes": share.WindowMinutes}
 	if len(items) > sharedInboxPageSize {
 		response["items"] = items[:sharedInboxPageSize]
@@ -414,7 +421,7 @@ func (a *App) handleSharedInboxMessages(w http.ResponseWriter, r *http.Request) 
 	respondJSON(w, http.StatusOK, response)
 }
 
-func (a *App) sharedMessageAllowed(ctx context.Context, share inboxShareRecord, messageID string) bool {
+func (a *App) sharedMessageAllowed(ctx context.Context, share inboxShareRecord, messageID string) (bool, error) {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(share.FolderIDs)), ",")
 	query := `SELECT COUNT(*) FROM messages WHERE id=? AND mailbox_id=? AND folder_id IN (` + placeholders + `)`
 	args := []any{messageID, share.MailboxID}
@@ -426,20 +433,30 @@ func (a *App) sharedMessageAllowed(ctx context.Context, share inboxShareRecord, 
 		args = append(args, a.now().UTC().Add(-time.Duration(share.WindowMinutes)*time.Minute).Format(time.RFC3339Nano))
 	}
 	var count int
-	return a.db.QueryRowContext(ctx, query, args...).Scan(&count) == nil && count == 1
+	err := a.db.QueryRowContext(ctx, query, args...).Scan(&count)
+	return count == 1, err
 }
 
 func (a *App) handleSharedInboxMessage(w http.ResponseWriter, r *http.Request) {
 	setSharedInboxHeaders(w)
 	share, err := a.sharedInboxFromRequest(r)
 	id := chi.URLParam(r, "id")
-	if err != nil || !a.sharedMessageAllowed(r.Context(), share, id) {
+	if err != nil {
+		a.sharedInboxLookupError(w, err, "shared message not found")
+		return
+	}
+	allowed, err := a.sharedMessageAllowed(r.Context(), share, id)
+	if err != nil {
+		a.sharedInboxLookupError(w, err, "shared message not found")
+		return
+	}
+	if !allowed {
 		respondError(w, http.StatusNotFound, "shared message not found")
 		return
 	}
 	msg, err := a.messageByID(r.Context(), id, true)
 	if err != nil {
-		respondError(w, http.StatusNotFound, "shared message not found")
+		a.sharedInboxLookupError(w, err, "shared message not found")
 		return
 	}
 	respondJSON(w, http.StatusOK, sharedInboxMessageDetail{
@@ -452,13 +469,22 @@ func (a *App) handleSharedInboxAttachment(w http.ResponseWriter, r *http.Request
 	setSharedInboxHeaders(w)
 	share, err := a.sharedInboxFromRequest(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, "shared attachment not found")
+		a.sharedInboxLookupError(w, err, "shared attachment not found")
 		return
 	}
 	var messageID, filename, contentType, path string
 	var size int64
 	err = a.db.QueryRowContext(r.Context(), `SELECT a.message_id,a.filename,a.content_type,a.size_bytes,a.storage_path FROM attachments a WHERE a.id=?`, chi.URLParam(r, "id")).Scan(&messageID, &filename, &contentType, &size, &path)
-	if err != nil || !a.sharedMessageAllowed(r.Context(), share, messageID) {
+	if err != nil {
+		a.sharedInboxLookupError(w, err, "shared attachment not found")
+		return
+	}
+	allowed, err := a.sharedMessageAllowed(r.Context(), share, messageID)
+	if err != nil {
+		a.sharedInboxLookupError(w, err, "shared attachment not found")
+		return
+	}
+	if !allowed {
 		respondError(w, http.StatusNotFound, "shared attachment not found")
 		return
 	}
@@ -472,4 +498,12 @@ func (a *App) handleSharedInboxAttachment(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(filename, `"`, "")))
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	_, _ = io.Copy(w, file)
+}
+
+func (a *App) sharedInboxLookupError(w http.ResponseWriter, err error, missing string) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errNotFound) {
+		respondError(w, http.StatusNotFound, missing)
+		return
+	}
+	a.authenticationUnavailable(w, "shared_inbox", err)
 }

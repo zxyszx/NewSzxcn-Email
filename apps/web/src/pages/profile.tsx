@@ -68,6 +68,7 @@ export function ProfilePage() {
   const passwordFormRef = React.useRef<HTMLFormElement>(null)
   const twoFactorFormRef = React.useRef<HTMLFormElement>(null)
   const [mailboxId, setMailboxId] = React.useState(() => localStorage.getItem("lanqin:selected-mailbox") || "")
+  const [cleanupMailboxId, setCleanupMailboxId] = React.useState(() => localStorage.getItem("lanqin:selected-mailbox") || "all")
   const [statsMailboxId, setStatsMailboxId] = React.useState("all")
   const [statsRangeDays, setStatsRangeDays] = React.useState(30)
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
@@ -122,6 +123,7 @@ export function ProfilePage() {
   const blocked = useQuery({ queryKey: ["blocked-senders"], queryFn: api.blockedSenders, enabled: canManageBlocked && tab === "blocked" })
   const selectedMailbox = React.useMemo(() => mailboxes.data?.items.find((m) => m.id === mailboxId), [mailboxes.data?.items, mailboxId])
   const activeMailboxId = selectedMailbox?.id || ""
+  const cleanupMailbox = cleanupMailboxId === "all" ? (mailboxes.data?.items.some((m) => m.status === "active") ? { id: "all", address: "当前账号全部邮箱" } : undefined) : mailboxes.data?.items.find((m) => m.id === cleanupMailboxId && m.status === "active")
   const externalImapEnabled = publicSettings.data?.externalImapEnabled ?? false
   const externalImapAccounts = useQuery({ queryKey: ["external-imap-accounts"], queryFn: () => api.externalImapAccounts(), enabled: tab === "mailboxes" && canAccessMail && externalImapEnabled })
   React.useEffect(() => {
@@ -134,7 +136,7 @@ export function ProfilePage() {
   const externalSyncRuns = useQuery({ queryKey: ["external-imap-sync-runs", externalRunAccountId], queryFn: () => api.externalImapSyncRuns(externalRunAccountId), enabled: tab === "mailboxes" && !!externalRunAccountId && !!selectedExternalRunAccount && canAccessMail && externalImapEnabled })
   const labels = useQuery({ queryKey: ["labels", activeMailboxId], queryFn: () => api.labels(activeMailboxId), enabled: !!activeMailboxId && ((tab === "profile" && accountTab === "mail" && (canReadMail || canManageLabels)) || (tab === "rules" && canManageRules)) })
   const accountStats = useQuery({ queryKey: ["mail-stats", "all", 30], queryFn: () => api.mailStats("all", 30), enabled: canViewStats && tab === "profile" && accountTab === "account" })
-  const mailboxStats = useQuery({ queryKey: ["mail-stats", activeMailboxId, 30], queryFn: () => api.mailStats(activeMailboxId, 30), enabled: !!activeMailboxId && canViewStats && (tab === "cleanup" || tab === "cleanupQueue") })
+  const mailboxStats = useQuery({ queryKey: ["mail-stats", cleanupMailboxId, 30, "active-only"], queryFn: () => api.mailStats(cleanupMailboxId, 30, true), enabled: !!cleanupMailbox && canViewStats && (tab === "cleanup" || tab === "cleanupQueue") })
   const blockedStats = useQuery({ queryKey: ["mail-stats", blockedMailboxId, 30], queryFn: () => api.mailStats(blockedMailboxId, 30), enabled: canViewStats && tab === "blocked" })
   const dashboardStats = useQuery({ queryKey: ["mail-stats", statsMailboxId, statsRangeDays], queryFn: () => api.mailStats(statsMailboxId, statsRangeDays), enabled: canViewStats && tab === "stats" })
 
@@ -264,9 +266,9 @@ export function ProfilePage() {
     onError: (error) => toast({ title: "删除失败", description: error.message }),
   })
   const cleanup = useMutation({
-    mutationFn: (target: "empty-trash" | "empty-spam" | "archive-read-inbox") => api.cleanupMail({ mailboxId, target }),
-    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["mail-stats"] }); qc.invalidateQueries({ queryKey: ["folders"] }); qc.invalidateQueries({ queryKey: ["messages"] }); toast({ title: `已处理 ${res.affected} 封邮件` }) },
-    onError: (error) => toast({ title: "清理失败", description: error.message }),
+    mutationFn: (target: "empty-trash" | "empty-spam" | "archive-read-inbox") => api.cleanupMail({ mailboxId: cleanupMailbox?.id || "", target }),
+    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["mail-stats"] }); qc.invalidateQueries({ queryKey: ["folders"] }); qc.invalidateQueries({ queryKey: ["messages"] }); qc.invalidateQueries({ queryKey: ["mailboxes", "mine"] }); toast({ title: `已处理 ${res.affected} 封邮件` }) },
+    onError: (error) => { qc.invalidateQueries({ queryKey: ["mail-stats"] }); qc.invalidateQueries({ queryKey: ["folders"] }); qc.invalidateQueries({ queryKey: ["messages"] }); toast({ title: "清理未完成", description: error.message }) },
   })
   const applyMailbox = useMutation({
     mutationFn: api.applyMailbox,
@@ -316,6 +318,7 @@ export function ProfilePage() {
 
   React.useEffect(() => {
     if (!mailboxes.isSuccess) return
+    if ((tab === "cleanup" || tab === "cleanupQueue") && mailboxId === "all") return
     const items = mailboxes.data?.items || []
     if (items.length === 0) {
       if (mailboxId) setMailboxId("")
@@ -323,7 +326,7 @@ export function ProfilePage() {
       return
     }
     if (!mailboxId || !items.some((m) => m.id === mailboxId)) setMailboxId(items[0].id)
-  }, [mailboxId, mailboxes.isSuccess, mailboxes.data?.items])
+  }, [mailboxId, mailboxes.isSuccess, mailboxes.data?.items, tab])
   React.useEffect(() => { if (mailboxId) localStorage.setItem("lanqin:selected-mailbox", mailboxId); else localStorage.removeItem("lanqin:selected-mailbox") }, [mailboxId])
   React.useEffect(() => { applyTheme(darkMode, themeMountedRef.current, false); themeMountedRef.current = true }, [darkMode])
   React.useEffect(() => {
@@ -547,8 +550,18 @@ export function ProfilePage() {
       />
     )
     if (tab === "contacts") return <ContactsSection items={contacts.data?.items || []} loading={contacts.isLoading} pending={createContact.isPending} onCreate={(form) => createContact.mutate(form)} onDelete={(id) => deleteContact.mutate(id)} onCopy={copy} />
-    if (tab === "cleanup") return <CleanupSection mailbox={selectedMailbox} stats={canViewStats ? mailboxStats.data : undefined} showStats={canViewStats} pending={cleanup.isPending} onCleanup={(target) => cleanup.mutate(target)} />
-    if (tab === "cleanupQueue") return <CleanupQueueSection mailbox={selectedMailbox} stats={canViewStats ? mailboxStats.data : undefined} />
+    if (tab === "cleanup" || tab === "cleanupQueue") return <div className="space-y-4">
+      <SettingsCard title="清理范围">
+        <Select value={cleanupMailboxId} onValueChange={setCleanupMailboxId} disabled={cleanup.isPending}>
+          <SelectTrigger aria-label="清理范围"><SelectValue placeholder="请选择邮箱" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部邮箱（当前账号）</SelectItem>
+            {(mailboxes.data?.items || []).filter((m) => m.status === "active").map((m) => <SelectItem key={m.id} value={m.id}>{m.address}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </SettingsCard>
+      {tab === "cleanup" ? <CleanupSection key={cleanupMailboxId} mailbox={cleanupMailbox} stats={canViewStats ? mailboxStats.data : undefined} showStats={canViewStats} pending={cleanup.isPending} onCleanup={(target) => cleanup.mutate(target)} /> : <CleanupQueueSection key={cleanupMailboxId} mailbox={cleanupMailbox} stats={canViewStats ? mailboxStats.data : undefined} showStats={canViewStats} pending={cleanup.isPending} onCleanup={(target) => cleanup.mutate(target)} />}
+    </div>
     if (tab === "rules") return <RulesSection items={rules.data?.items || []} mailboxes={mailboxes.data?.items || []} labels={labels.data?.items || []} verifiedEmails={ruleVerifiedEmails} open={ruleDialogOpen} onOpenChange={setRuleDialogOpen} onCreate={(payload) => createRule.mutate(payload)} onUpdate={(id, payload) => updateRule.mutate({ id, payload })} onToggle={(item) => updateRule.mutate({ id: item.id, payload: { enabled: !item.enabled } })} onMove={(id, direction) => moveRule.mutate({ id, direction })} onApply={(id) => applyRule.mutate(id)} onDelete={(id) => deleteRule.mutate(id)} pending={createRule.isPending || updateRule.isPending || moveRule.isPending || applyRule.isPending} />
     if (tab === "blocked") return <BlockedSection items={blocked.data?.items || []} mailboxes={mailboxes.data?.items || []} mailboxId={blockedMailboxId} spamCount={canViewStats ? blockedStats.data?.byFolder.find((f) => f.role === "spam")?.count || 0 : 0} onMailboxChange={setBlockedMailboxId} onCreate={(form) => createBlocked.mutate(form)} onDelete={(id) => deleteBlocked.mutate(id)} pending={createBlocked.isPending} />
     if (tab === "stats") return <StatsSection stats={dashboardStats.data} />
@@ -1216,20 +1229,29 @@ function SecuritySettingsSection({ user, password, passwordFormRef, twoFactorFor
   )
 }
 
-function CleanupQueueSection({ mailbox, stats }: { mailbox?: Mailbox; stats?: MailStats }) {
-  const rows = (stats?.byFolder || []).filter((item) => item.role === "trash" || item.role === "spam").map((item) => ({ name: folderLabel(item.folder), count: item.count, bytes: item.bytes }))
+function CleanupQueueSection({ mailbox, stats, showStats, pending, onCleanup }: { mailbox?: Pick<Mailbox, "id" | "address">; stats?: MailStats; showStats: boolean; pending: boolean; onCleanup: (target: "empty-trash" | "empty-spam") => void }) {
+  const [pendingConfirm, setPendingConfirm] = React.useState<PendingConfirm | null>(null)
+  const rows = ["spam", "trash"].map((role) => {
+    const folders = (stats?.byFolder || []).filter((item) => item.role === role)
+    return { role, folder: role === "spam" ? "Spam" : "Trash", count: folders.reduce((sum, item) => sum + item.count, 0), bytes: folders.reduce((sum, item) => sum + item.bytes, 0) }
+  }).filter((item) => item.count > 0)
   return (
-    <SettingsCard title="待清理邮件" subtitle={mailbox ? `当前邮箱：${mailbox.address}` : "请先选择邮箱"}>
+    <SettingsCard title="待清理邮件" subtitle={mailbox ? (mailbox.id === "all" ? "范围：当前账号下全部启用的邮箱" : `当前邮箱：${mailbox.address}`) : "请先选择邮箱"}>
+      <p className="mb-3 text-sm text-muted-foreground">显示垃圾邮件和回收站中可手动清空的邮件，不会自动删除。</p>
       <div className="space-y-2">
-        {rows.map((row) => (
-          <div key={row.name} className="grid grid-cols-[1fr_auto_auto] items-center gap-3 rounded-lg border p-3 text-sm">
-            <span className="font-medium">{row.name}</span>
-            <Badge variant="secondary">{row.count} 封</Badge>
-            <span className="text-muted-foreground">{formatBytes(row.bytes)}</span>
+        {showStats && mailbox && rows.map((row) => (
+          <div key={row.folder} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+            <span className="font-medium">{folderLabel(row.folder)}</span>
+            <div className="flex items-center gap-3">
+              <Badge variant="secondary">{row.count} 封</Badge>
+              <span className="text-muted-foreground">{formatBytes(row.bytes)}</span>
+              <Button variant="outline" size="sm" disabled={pending} onClick={() => setPendingConfirm({ title: `清空${folderLabel(row.folder)}？`, description: `将永久删除 ${mailbox.address} 的${folderLabel(row.folder)}邮件，无法撤销。`, confirmText: "永久清空", onConfirm: () => { onCleanup(row.role === "trash" ? "empty-trash" : "empty-spam"); setPendingConfirm(null) } })}>清空</Button>
+            </div>
           </div>
         ))}
-        {rows.length === 0 && <EmptyState text="暂无待清理邮件" />}
+        {!mailbox ? <EmptyState text="请先选择邮箱" /> : !showStats ? <EmptyState text="没有邮件统计查看权限，无法展示待清理数量" /> : !stats ? <EmptyState text="统计暂不可用，请刷新后重试" /> : rows.length === 0 && <EmptyState text="暂无待清理邮件" />}
       </div>
+      <ConfirmDialog open={!!pendingConfirm} title={pendingConfirm?.title || ""} description={pendingConfirm?.description} confirmText={pendingConfirm?.confirmText || "永久清空"} destructive pending={pending} onOpenChange={(open) => { if (!open) setPendingConfirm(null) }} onConfirm={() => pendingConfirm?.onConfirm()} />
     </SettingsCard>
   )
 }
@@ -3221,12 +3243,12 @@ function ContactsSection({ items, loading, onCreate, onDelete, onCopy, pending }
   )
 }
 
-function CleanupSection({ mailbox, stats, showStats, pending, onCleanup }: { mailbox?: Mailbox; stats?: MailStats; showStats: boolean; pending: boolean; onCleanup: (target: "empty-trash" | "empty-spam" | "archive-read-inbox") => void }) {
+function CleanupSection({ mailbox, stats, showStats, pending, onCleanup }: { mailbox?: Pick<Mailbox, "id" | "address">; stats?: MailStats; showStats: boolean; pending: boolean; onCleanup: (target: "empty-trash" | "empty-spam" | "archive-read-inbox") => void }) {
   const [pendingConfirm, setPendingConfirm] = React.useState<PendingConfirm | null>(null)
   function confirmCleanup(target: "empty-trash" | "empty-spam" | "archive-read-inbox", title: string, destructive = false) {
     setPendingConfirm({
       title,
-      description: mailbox ? `将对 ${mailbox.address} 执行此清理操作。` : "请先选择邮箱。",
+      description: mailbox ? (destructive ? `将永久删除 ${mailbox.address} 对应文件夹中的邮件及附件，无法撤销。` : `只将 ${mailbox.address} 收件箱中的已读邮件移入归档，保留未读邮件，不释放存储空间。`) : "请先选择邮箱。",
       confirmText: destructive ? "确认清空" : "确认处理",
       destructive,
       onConfirm: () => { onCleanup(target); setPendingConfirm(null) },
@@ -3234,8 +3256,8 @@ function CleanupSection({ mailbox, stats, showStats, pending, onCleanup }: { mai
   }
   return (
     <div className="space-y-4">
-      {showStats && <StatsSummary stats={stats} />}
-      <SettingsCard title="清理当前邮箱" subtitle={mailbox ? `当前邮箱：${mailbox.address}` : "请先选择邮箱"} contentClassName="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {showStats && mailbox && stats && <StatsSummary stats={stats} />}
+      <SettingsCard title={mailbox?.id === "all" ? "清理全部邮箱" : "清理当前邮箱"} subtitle={mailbox ? (mailbox.id === "all" ? "范围：当前账号下全部启用的邮箱" : `当前邮箱：${mailbox.address}`) : "请先选择邮箱"} contentClassName="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <CleanupButton icon={<MailCheck className="h-4 w-4" />} title="归档已读收件箱" disabled={!mailbox || pending} onClick={() => confirmCleanup("archive-read-inbox", "归档已读收件箱？")} />
           <CleanupButton icon={<MailX className="h-4 w-4" />} title="清空垃圾邮件" disabled={!mailbox || pending} onClick={() => confirmCleanup("empty-spam", "清空垃圾邮件？", true)} />
           <CleanupButton icon={<Trash2 className="h-4 w-4" />} title="清空回收站" disabled={!mailbox || pending} onClick={() => confirmCleanup("empty-trash", "清空回收站？", true)} />

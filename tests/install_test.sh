@@ -822,7 +822,9 @@ test_update_snapshot_restore() (
   printf 'new-certificate\n' > "${CERT_DIR}/fullchain.pem"
   sqlite3 "${INSTALL_DIR}/data/lanqin.db" 'DELETE FROM test_items; INSERT INTO test_items VALUES ("after-update");'
 
+  chmod 0640 "${INSTALL_DIR}/data/lanqin.db"
   restore_update_snapshot "${snapshot}"
+  assert_eq "640" "$(stat -c '%a' "${INSTALL_DIR}/data/lanqin.db" 2>/dev/null || stat -f '%Lp' "${INSTALL_DIR}/data/lanqin.db")" "rollback database permissions"
   grep -Fq 'old-compose' "${INSTALL_DIR}/docker-compose.yml" || fail_test "Compose file was not restored"
   grep -Fq 'OLD_ENV=yes' "${INSTALL_DIR}/.env" || fail_test "environment file was not restored"
   grep -Fq 'old-example' "${INSTALL_DIR}/.env.example" || fail_test "environment example was not restored"
@@ -830,6 +832,10 @@ test_update_snapshot_restore() (
   grep -Fq 'old-nginx' "${NGINX_CONFIG}" || fail_test "Nginx configuration was not restored"
   grep -Fq 'old-certificate' "${CERT_DIR}/fullchain.pem" || fail_test "certificate was not restored"
   assert_eq "before-update" "$(sqlite3 "${INSTALL_DIR}/data/lanqin.db" 'SELECT value FROM test_items;')" "restored database content"
+  printf '#!/bin/sh\necho fixed-installer\n' > "${CLI_PATH}"
+  restore_update_snapshot "${snapshot}" true true
+  grep -Fq 'fixed-installer' "${CLI_PATH}" || fail_test "manual rollback replaced fixed management script"
+
   assert_eq "sha256:old-image" "$(tr -d '\r\n' < "${RUNTIME_IMAGE_PIN}")" "restored runtime image pin"
 )
 
@@ -977,5 +983,28 @@ test_update_snapshot_restore
 test_snapshot_restores_absent_optional_files
 test_pre_start_restore_preserves_current_database
 test_failed_asset_validation_preserves_production
+
+test_same_version_snapshot_preview() (
+  local temp_dir output snapshot
+  temp_dir="$(mktemp -d)"
+  INSTALL_DIR="${temp_dir}/install"
+  ROLLBACK_POINTER="${INSTALL_DIR}/.rollback-manifest"
+  snapshot="${INSTALL_DIR}/data/backups/cli-rollback-20261210T010000Z"
+  mkdir -p "${snapshot}"
+  printf '%s\n' "${snapshot}" > "${ROLLBACK_POINTER}"
+  printf 'fixture\n' > "${snapshot}/database.db"
+  printf 'sha256:fixture\n' > "${snapshot}/image"
+  printf 'v1.2.103\n' > "${snapshot}/version"
+  LANQIN_ROLLBACK_CONFIRM=n
+  require_installation() { return 0; }
+  current_image_id() { printf 'sha256:fixture\n'; }
+  docker() { printf 'v1.2.103\n'; }
+  output="$(do_rollback)"
+  [[ "${output}" == *'目标与当前版本相同'* ]] || fail_test "same-version snapshot warning missing"
+  [[ "${output}" == *'20261210T010000Z'* ]] || fail_test "snapshot identifier missing"
+  [[ "${output}" == *'覆盖当前数据库'* ]] || fail_test "database overwrite warning missing"
+  rm -rf "${temp_dir}"
+)
+test_same_version_snapshot_preview
 
 printf 'install.sh tests passed\n'

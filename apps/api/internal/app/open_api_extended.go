@@ -210,13 +210,21 @@ func (a *App) handleOpenAPIListSends(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status := openAPISendStatusFromQueue(item, item.MailFrom)
-		a.applyDeliveryStatus(r.Context(), &status)
 		items = append(items, status)
 	}
 	if err := rows.Err(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to list sends")
 		return
 	}
+	// Nested delivery queries must not wait on the active send-list cursor.
+	if err := rows.Close(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to list sends")
+		return
+	}
+	for i := range items {
+		a.applyDeliveryStatus(r.Context(), &items[i])
+	}
+
 	next := ""
 	if len(items) > limit {
 		items = items[:limit]

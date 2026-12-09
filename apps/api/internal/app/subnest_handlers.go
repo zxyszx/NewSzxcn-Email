@@ -97,7 +97,12 @@ func (a *App) handleSubNestMailboxes(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleSubNestFolders(w http.ResponseWriter, r *http.Request) {
 	mailboxID := strings.TrimSpace(chi.URLParam(r, "id"))
-	if !a.subNestMailboxActive(r.Context(), mailboxID) {
+	active, err := a.subNestMailboxActive(r.Context(), mailboxID)
+	if err != nil {
+		a.authenticationUnavailable(w, "subnest_mailbox", err)
+		return
+	}
+	if !active {
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
@@ -139,6 +144,10 @@ func (a *App) handleCreateSubNestGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	folderIDs, expiresAt, err := a.validateSubNestGrantInput(r.Context(), req.MailboxID, req.FolderIDs, req.WindowMinutes, req.ExpiresAt)
 	if err != nil {
+		if errors.Is(err, errSubNestUnavailable) {
+			a.authenticationUnavailable(w, "subnest_validation", err)
+			return
+		}
 		badRequest(w, err)
 		return
 	}
@@ -204,7 +213,7 @@ func (a *App) handleUpdateSubNestGrant(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	grant, err := a.subNestGrantByID(r.Context(), user.ID, chi.URLParam(r, "id"), true)
 	if err != nil {
-		respondSubNestGrantError(w, err)
+		a.respondSubNestGrantError(w, err)
 		return
 	}
 	var req subNestGrantInput
@@ -219,6 +228,10 @@ func (a *App) handleUpdateSubNestGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	folderIDs, expiresAt, err := a.validateSubNestGrantInput(r.Context(), mailboxID, req.FolderIDs, req.WindowMinutes, req.ExpiresAt)
 	if err != nil {
+		if errors.Is(err, errSubNestUnavailable) {
+			a.authenticationUnavailable(w, "subnest_validation", err)
+			return
+		}
 		badRequest(w, err)
 		return
 	}
@@ -233,7 +246,7 @@ func (a *App) handleUpdateSubNestGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	grant, err = a.subNestGrantByID(r.Context(), user.ID, grant.ID, true)
 	if err != nil {
-		respondSubNestGrantError(w, err)
+		a.respondSubNestGrantError(w, err)
 		return
 	}
 	a.recordSubNestAudit(r.Context(), grant, "grant.updated", "")
@@ -263,7 +276,7 @@ func (a *App) handleRevokeSubNestGrant(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleSubNestMessages(w http.ResponseWriter, r *http.Request) {
 	grant, err := a.activeSubNestGrant(r)
 	if err != nil {
-		respondSubNestGrantError(w, err)
+		a.respondSubNestGrantError(w, err)
 		return
 	}
 	limit := parseOpenAPILimit(r, 30, 100)
@@ -320,7 +333,7 @@ func (a *App) handleSubNestMessages(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleSubNestMessage(w http.ResponseWriter, r *http.Request) {
 	grant, err := a.activeSubNestGrant(r)
 	if err != nil {
-		respondSubNestGrantError(w, err)
+		a.respondSubNestGrantError(w, err)
 		return
 	}
 	messageID := strings.TrimSpace(chi.URLParam(r, "messageId"))
@@ -344,7 +357,7 @@ func (a *App) handleSubNestMessage(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleSubNestAttachment(w http.ResponseWriter, r *http.Request) {
 	grant, err := a.activeSubNestGrant(r)
 	if err != nil {
-		respondSubNestGrantError(w, err)
+		a.respondSubNestGrantError(w, err)
 		return
 	}
 	attachmentID := strings.TrimSpace(chi.URLParam(r, "attachmentId"))
@@ -380,7 +393,12 @@ func (a *App) handleSubNestAttachment(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) validateSubNestGrantInput(ctx context.Context, mailboxID string, folderIDs []string, windowMinutes int, expiresRaw string) ([]string, *time.Time, error) {
 	mailboxID = strings.TrimSpace(mailboxID)
-	if !a.subNestMailboxActive(ctx, mailboxID) {
+	active, err := a.subNestMailboxActive(ctx, mailboxID)
+	if err != nil {
+		a.log.Warn("subnest validation database unavailable", "error", err)
+		return nil, nil, errSubNestUnavailable
+	}
+	if !active {
 		return nil, nil, errors.New("active mailbox not found")
 	}
 	if !allowedInboxShareWindows[windowMinutes] {
@@ -396,7 +414,11 @@ func (a *App) validateSubNestGrantInput(ctx context.Context, mailboxID string, f
 		args = append(args, folderID)
 	}
 	var count int
-	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folders WHERE mailbox_id=? AND id IN (`+placeholders+`)`, args...).Scan(&count); err != nil || count != len(folderIDs) {
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folders WHERE mailbox_id=? AND id IN (`+placeholders+`)`, args...).Scan(&count); err != nil {
+		a.log.Warn("subnest folder validation database unavailable", "error", err)
+		return nil, nil, errSubNestUnavailable
+	}
+	if count != len(folderIDs) {
 		return nil, nil, errors.New("one or more folders are invalid")
 	}
 	var expiresAt *time.Time
@@ -411,10 +433,10 @@ func (a *App) validateSubNestGrantInput(ctx context.Context, mailboxID string, f
 	return folderIDs, expiresAt, nil
 }
 
-func (a *App) subNestMailboxActive(ctx context.Context, mailboxID string) bool {
+func (a *App) subNestMailboxActive(ctx context.Context, mailboxID string) (bool, error) {
 	var count int
 	err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mailboxes mb JOIN users u ON u.id=mb.user_id JOIN domains d ON d.id=mb.domain_id WHERE mb.id=? AND mb.status='active' AND u.disabled=0 AND d.status='active'`, strings.TrimSpace(mailboxID)).Scan(&count)
-	return err == nil && count == 1
+	return count == 1, err
 }
 
 func (a *App) subNestGrantByID(ctx context.Context, userID, id string, requireActive bool) (subNestGrant, error) {
@@ -450,6 +472,7 @@ func (a *App) subNestGrantByID(ctx context.Context, userID, id string, requireAc
 }
 
 var (
+	errSubNestUnavailable  = errors.New("subnest database unavailable")
 	errSubNestGrantRevoked = errors.New("integration grant revoked")
 	errSubNestGrantExpired = errors.New("integration grant expired")
 )
@@ -458,14 +481,16 @@ func (a *App) activeSubNestGrant(r *http.Request) (subNestGrant, error) {
 	return a.subNestGrantByID(r.Context(), currentUser(r).ID, chi.URLParam(r, "id"), true)
 }
 
-func respondSubNestGrantError(w http.ResponseWriter, err error) {
+func (a *App) respondSubNestGrantError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errSubNestGrantRevoked):
 		respondError(w, http.StatusForbidden, "integration grant revoked")
 	case errors.Is(err, errSubNestGrantExpired):
 		respondError(w, http.StatusForbidden, "integration grant expired")
-	default:
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errNotFound):
 		respondError(w, http.StatusNotFound, "integration grant not found")
+	default:
+		a.authenticationUnavailable(w, "subnest_grant", err)
 	}
 }
 

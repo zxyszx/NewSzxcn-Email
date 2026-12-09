@@ -29,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/zxyszx/NewSzxcn-Email/main/install.
 
 安装或恢复成功后会集中显示邮箱登录地址、后台地址、邮局域名、管理员邮箱、安装时记录的密码和 `ns` 管理命令。对已有安装再次执行安装只会重建运行文件与容器，数据库、邮件、证书和配置保持原位；安装、修复、更新、回滚、重启、证书和卸载等修改操作共用更新锁。
 
-安装后输入 `ns` 可以打开统一管理菜单。更新前会创建包含数据库、镜像、Compose、环境、安装脚本和 Nginx 的回滚快照，并把当前正常镜像标记为 `ghcr.io/zxyszx/newszxcn-email:rollback-previous`；更新或健康检查失败时会自动恢复。只有健康检查成功后才会删除带 NewSzxcn Email 项目标签的无标签旧镜像。手动完整回滚前还会单独备份当前数据库，回滚镜像会保持锁定到下一次更新。
+安装后输入 `ns` 可以打开统一管理菜单。更新前会创建包含数据库、镜像、Compose、环境、安装脚本和 Nginx 的回滚快照，并把当前正常镜像标记为 `ghcr.io/zxyszx/newszxcn-email:rollback-previous`；更新或健康检查失败时会自动恢复。只有健康检查成功后才会删除带 NewSzxcn Email 项目标签的无标签旧镜像。手动恢复快照前会显示目标版本和时间，并单独备份当前数据库；目标与当前版本可能相同。恢复会覆盖数据库并保留当前管理脚本，回滚镜像会保持锁定到下一次更新。
 
 更新器不会使用 Watchtower `--cleanup`，也不会运行 `docker system prune`。清理不会涉及容器、卷、`data`、`mail`、`certs`、`.env` 或 `backups`。CLI 与网页更新使用同一个 `${LANQIN_INSTALL_DIR}/.update.lock` 文件锁，避免并发任务移动回滚标签。清理日志包含操作前后的 `docker system df`、删除的镜像 ID 和估算释放字节数。
 

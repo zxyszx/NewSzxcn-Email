@@ -68,6 +68,13 @@ func (a *App) Router() http.Handler {
 
 	r.Post("/auth-policy", a.handleAuthPolicy)
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		var ready int
+		if err := a.db.QueryRowContext(ctx, "SELECT 1").Scan(&ready); err != nil {
+			respondError(w, http.StatusServiceUnavailable, "database unavailable")
+			return
+		}
 		respondJSON(w, http.StatusOK, map[string]any{"ok": true, "time": a.now().UTC()})
 	})
 
@@ -339,6 +346,10 @@ func (a *App) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, err := a.authenticateRequest(r)
 		if err != nil {
+			if !invalidAuthentication(err) {
+				a.authenticationUnavailable(w, "session", err)
+				return
+			}
 			respondError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
@@ -350,6 +361,10 @@ func (a *App) requireAPIToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, scopes, err := a.authenticateAPIToken(r)
 		if err != nil {
+			if !invalidAuthentication(err) {
+				a.authenticationUnavailable(w, "api_token", err)
+				return
+			}
 			respondError(w, http.StatusUnauthorized, "api token required")
 			return
 		}
@@ -381,11 +396,13 @@ func currentUser(r *http.Request) *User {
 }
 
 func (a *App) authenticateRequest(r *http.Request) (*User, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
 	cookie, err := r.Cookie(a.config().CookieName)
 	if err != nil || cookie.Value == "" {
-		return nil, errors.New("no session")
+		return nil, errInvalidAuthentication
 	}
-	row := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.login_name,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.mailbox_limit_override,u.created_at
+	row := a.db.QueryRowContext(ctx, `SELECT u.id,u.login_name,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.mailbox_limit_override,u.created_at
 		FROM sessions s JOIN users u ON u.id=s.user_id
 		WHERE s.token_hash=? AND s.expires_at > ?`, hashToken(cookie.Value), a.now().UTC().Format(time.RFC3339Nano))
 	var u User
@@ -400,21 +417,23 @@ func (a *App) authenticateRequest(r *http.Request) (*User, error) {
 	u.MailboxLimitOverride = intPtrFromNull(mailboxLimitOverride)
 	u.CreatedAt = parseTime(created)
 	if u.Disabled {
-		return nil, errors.New("disabled")
+		return nil, errInvalidAuthentication
 	}
-	if err := a.attachUserAuthorization(r.Context(), &u); err != nil {
+	if err := a.attachUserAuthorization(ctx, &u); err != nil {
 		return nil, err
 	}
 	return &u, nil
 }
 
 func (a *App) authenticateAPIToken(r *http.Request) (*User, map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
 	token := bearerToken(r)
 	if token == "" {
-		return nil, nil, errors.New("no api token")
+		return nil, nil, errInvalidAuthentication
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	row := a.db.QueryRowContext(r.Context(), `SELECT at.id,at.scopes_json,u.id,u.login_name,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.mailbox_limit_override,u.created_at
+	row := a.db.QueryRowContext(ctx, `SELECT at.id,at.scopes_json,u.id,u.login_name,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.mailbox_limit_override,u.created_at
 		FROM api_tokens at JOIN users u ON u.id=at.user_id
 		WHERE at.token_hash=? AND at.disabled=0 AND at.expires_at > ?`, hashToken(token), now)
 	var tokenID, scopesJSON string
@@ -430,12 +449,12 @@ func (a *App) authenticateAPIToken(r *http.Request) (*User, map[string]bool, err
 	u.MailboxLimitOverride = intPtrFromNull(mailboxLimitOverride)
 	u.CreatedAt = parseTime(created)
 	if u.Disabled {
-		return nil, nil, errors.New("disabled")
+		return nil, nil, errInvalidAuthentication
 	}
-	if err := a.attachUserAuthorization(r.Context(), &u); err != nil {
+	if err := a.attachUserAuthorization(ctx, &u); err != nil {
 		return nil, nil, err
 	}
-	_, _ = a.db.ExecContext(r.Context(), `UPDATE api_tokens SET last_used_at=? WHERE id=?`, now, tokenID)
+	_, _ = a.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=?`, now, tokenID)
 	scopes := map[string]bool{}
 	for _, scope := range jsonDecodeSlice(scopesJSON) {
 		scopes[scope] = true
@@ -496,4 +515,14 @@ func (a *App) userByID(ctx context.Context, id string) (*User, error) {
 		return nil, err
 	}
 	return &u, nil
+}
+
+var errInvalidAuthentication = errors.New("invalid authentication")
+
+func invalidAuthentication(err error) bool {
+	return errors.Is(err, errInvalidAuthentication) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, errNotFound)
+}
+func (a *App) authenticationUnavailable(w http.ResponseWriter, stage string, err error) {
+	a.log.Warn("authentication backend unavailable", "stage", stage, "error", err)
+	respondError(w, http.StatusServiceUnavailable, "服务暂时不可用，请稍后重试")
 }

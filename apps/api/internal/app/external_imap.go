@@ -157,10 +157,27 @@ func (a *App) syncDueExternalIMAPAccounts(ctx context.Context) {
 		return
 	}
 	defer rows.Close()
+	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			continue
+			a.log.Warn("failed to scan external imap accounts", "error", err)
+			return
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("failed to list external imap accounts", "error", err)
+		return
+	}
+	// Release the sole SQLite connection before sync loads and updates accounts.
+	if err := rows.Close(); err != nil {
+		a.log.Warn("failed to close external imap accounts", "error", err)
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		_, _ = a.syncExternalIMAPAccount(runCtx, id)

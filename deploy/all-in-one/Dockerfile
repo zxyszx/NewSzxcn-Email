@@ -48,6 +48,7 @@ COPY deploy/all-in-one/nginx.conf /etc/nginx/sites-enabled/default
 COPY deploy/all-in-one/entrypoint.sh /entrypoint.sh
 COPY deploy/docker-compose.yml /usr/share/newszxcn-email/deploy/docker-compose.yml
 
+COPY deploy/postfix/prepare-maildb.sh /usr/local/bin/prepare-maildb
 COPY deploy/postfix/main.cf /etc/postfix/main.cf
 COPY deploy/postfix/master.cf /etc/postfix/master.cf
 COPY deploy/postfix/header_checks /etc/postfix/header_checks
@@ -57,7 +58,7 @@ COPY deploy/dovecot/dovecot-sql.conf.ext /etc/dovecot/dovecot-sql.conf.ext
 COPY deploy/rspamd/local.d/ /etc/rspamd/local.d/
 COPY deploy/rspamd/sync-dkim.sh /usr/local/bin/lanqin-rspamd-sync-dkim
 
-RUN chmod +x /entrypoint.sh /usr/local/bin/lanqin-rspamd-sync-dkim && mkdir -p /run/nginx /run/rspamd /var/mail/vhosts /data /var/lib/rspamd/dkim
+RUN chmod +x /usr/local/bin/prepare-maildb /entrypoint.sh /usr/local/bin/lanqin-rspamd-sync-dkim && mkdir -p /run/nginx /run/rspamd /var/mail/vhosts /data /var/lib/rspamd/dkim
 
 EXPOSE 80 443 25 465 587 993 995
 CMD ["/entrypoint.sh"]

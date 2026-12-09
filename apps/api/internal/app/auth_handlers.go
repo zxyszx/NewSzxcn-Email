@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 )
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
+	loginCtx, cancelLogin := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancelLogin()
+	r = r.WithContext(loginCtx)
 	var req struct {
 		LoginName      string `json:"loginName"`
 		Email          string `json:"email"`
@@ -104,7 +108,13 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "账号或密码错误")
 		return
 	}
-	user, passwordHash, err := a.userByEmail(r.Context(), email)
+	lookupCtx, cancelLookup := context.WithTimeout(r.Context(), 5*time.Second)
+	user, passwordHash, err := a.userByEmail(lookupCtx, email)
+	cancelLookup()
+	if err != nil && !invalidAuthentication(err) {
+		a.authenticationUnavailable(w, "login", err)
+		return
+	}
 	if err != nil || user.Disabled {
 		if retryAfter, recordErr := a.recordAuthFailure(r.Context(), rateTargets); recordErr == nil && retryAfter > 0 {
 			respondAuthRateLimited(w, retryAfter)

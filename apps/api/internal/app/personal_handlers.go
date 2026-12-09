@@ -856,6 +856,10 @@ func (a *App) handleMailStats(w http.ResponseWriter, r *http.Request) {
 		where += ` AND mb.id=?`
 		args = append(args, mailboxID)
 	}
+	if r.URL.Query().Get("activeOnly") == "true" {
+		where += ` AND mb.status='active'`
+	}
+
 	now := a.now().UTC()
 	stats := MailStats{
 		ByFolder:     []MailStatsFolderCount{},
@@ -1097,26 +1101,65 @@ func (a *App) handleMailCleanup(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	mb, err := a.mailboxForCurrentUserWithID(r, req.MailboxID)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "mailbox not found")
+	if strings.TrimSpace(req.MailboxID) == "" {
+		badRequest(w, errors.New("请选择清理范围"))
 		return
 	}
 	target := strings.TrimSpace(req.Target)
-	affected := int64(0)
-	switch target {
-	case "empty-trash":
-		affected, err = a.deleteMessagesInFolder(r.Context(), mb.ID, "Trash")
-	case "empty-spam":
-		affected, err = a.deleteMessagesInFolder(r.Context(), mb.ID, "Spam")
-	case "archive-read-inbox":
-		affected, err = a.archiveReadInbox(r.Context(), mb.ID)
-	default:
+	if target != "empty-trash" && target != "empty-spam" && target != "archive-read-inbox" {
 		badRequest(w, errors.New("invalid cleanup target"))
 		return
 	}
+	var ids []string
+	var err error
+	if isAllMailboxID(req.MailboxID) {
+		rows, queryErr := a.db.QueryContext(r.Context(), `SELECT id FROM mailboxes WHERE user_id=? AND status='active' ORDER BY id`, currentUser(r).ID)
+		if queryErr != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+			return
+		}
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				rows.Close()
+				respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+				return
+			}
+			ids = append(ids, id)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+			return
+		}
+	} else {
+		mb, lookupErr := a.mailboxForCurrentUserWithID(r, req.MailboxID)
+		if lookupErr != nil {
+			respondError(w, http.StatusNotFound, "mailbox not found")
+			return
+		}
+		ids = append(ids, mb.ID)
+	}
+	var affected int64
+	for _, id := range ids {
+		var n int64
+		switch target {
+		case "empty-trash":
+			n, err = a.deleteMessagesInFolder(r.Context(), id, "Trash")
+		case "empty-spam":
+			n, err = a.deleteMessagesInFolder(r.Context(), id, "Spam")
+		case "archive-read-inbox":
+			n, err = a.archiveReadInbox(r.Context(), id)
+		}
+		affected += n
+		if err != nil {
+			break
+		}
+	}
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to cleanup messages")
+		a.log.Warn("mail cleanup failed", "target", target, "affected", affected, "error", err)
+		respondJSON(w, http.StatusInternalServerError, map[string]any{"error": "清理未全部完成，请刷新后重试", "affected": affected})
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": affected})
@@ -1155,10 +1198,14 @@ func (a *App) deleteMessagesInFolder(ctx context.Context, mailboxID, folder stri
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
+	var affected int64
 	for _, id := range ids {
-		a.deleteMessage(ctx, id)
+		if err := a.deleteCleanupMessage(ctx, mailboxID, folderID, id); err != nil {
+			return affected, err
+		}
+		affected++
 	}
-	return int64(len(ids)), nil
+	return affected, nil
 }
 
 func (a *App) archiveReadInbox(ctx context.Context, mailboxID string) (int64, error) {
@@ -1189,12 +1236,14 @@ func (a *App) archiveReadInbox(ctx context.Context, mailboxID string) (int64, er
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
+	var affected int64
 	for _, id := range ids {
 		if err := a.moveMessageMaildir(ctx, id, archiveID); err != nil {
-			return 0, err
+			return affected, err
 		}
+		affected++
 	}
-	return int64(len(ids)), nil
+	return affected, nil
 }
 
 func scanContact(row messageSummaryScanner) (Contact, error) {

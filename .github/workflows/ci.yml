@@ -44,8 +44,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck sqlite3
-          bash -n install.sh tests/install_test.sh tests/dkim_sync_test.sh
-          shellcheck -x install.sh tests/install_test.sh tests/dkim_sync_test.sh deploy/rspamd/sync-dkim.sh
+          bash -n install.sh tests/install_test.sh tests/dkim_sync_test.sh deploy/postfix/prepare-maildb.sh deploy/postfix/entrypoint.sh deploy/all-in-one/entrypoint.sh
+          shellcheck -x install.sh tests/install_test.sh tests/dkim_sync_test.sh deploy/rspamd/sync-dkim.sh deploy/postfix/prepare-maildb.sh deploy/postfix/entrypoint.sh deploy/all-in-one/entrypoint.sh
           bash tests/install_test.sh
           bash tests/dkim_sync_test.sh
 

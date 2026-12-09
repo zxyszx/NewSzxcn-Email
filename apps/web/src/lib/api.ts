@@ -164,10 +164,11 @@ export const api = {
   blockedSenders: () => request<ListResponse<BlockedSender>>("/api/me/blocked-senders"),
   createBlockedSender: (payload: { mailboxId: string; email: string; reason: string }) => request<BlockedSender>("/api/me/blocked-senders", { method: "POST", body: JSON.stringify(payload) }),
   deleteBlockedSender: (id: string) => request<{ ok: boolean }>(`/api/me/blocked-senders/${id}`, { method: "DELETE" }),
-  mailStats: (mailboxId?: string, days?: number) => {
+  mailStats: (mailboxId?: string, days?: number, activeOnly = false) => {
     const query = new URLSearchParams()
     if (mailboxId) query.set("mailboxId", mailboxId)
     if (days) query.set("days", String(days))
+    if (activeOnly) query.set("activeOnly", "true")
     const suffix = query.toString()
     return request<MailStats>(`/api/me/stats${suffix ? `?${suffix}` : ""}`)
   },

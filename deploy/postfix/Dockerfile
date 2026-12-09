@@ -10,7 +10,8 @@ COPY main.cf /etc/postfix/main.cf
 COPY master.cf /etc/postfix/master.cf
 COPY header_checks /etc/postfix/header_checks
 COPY sqlite-*.cf /etc/postfix/
+COPY prepare-maildb.sh /usr/local/bin/prepare-maildb
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh /usr/local/bin/prepare-maildb
 EXPOSE 25
 CMD ["/entrypoint.sh"]

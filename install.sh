@@ -36,7 +36,7 @@ NewSzxcn Email 管理命令
   logs        持续查看运行日志
   restart     重启服务并重载 Nginx
   certificate 申请或续期自动模式的 SSL 证书
-  rollback    回滚到上次更新前版本
+  rollback    恢复上次快照（镜像、数据库和配置，可能为同版本）
   guide       显示并更新邮箱后台配置指南
   credentials 查看管理员登录信息和记录密码
   reset-password 重置管理员统一登录密码（含名下邮箱）
@@ -1083,7 +1083,7 @@ EOF
 }
 
 restore_update_snapshot() {
-  local snapshot="${1:-}" restore_database="${2:-true}" image
+  local snapshot="${1:-}" restore_database="${2:-true}" keep_installer="${3:-false}" image
   if [[ -z "${snapshot}" && -f "${ROLLBACK_POINTER}" ]]; then
     snapshot="$(tr -d '\r\n' < "${ROLLBACK_POINTER}")"
   fi
@@ -1111,14 +1111,20 @@ restore_update_snapshot() {
   elif [[ -f "${snapshot}/env-example.absent" ]]; then
     rm -f "${INSTALL_DIR}/.env.example"
   fi
-  if [[ -f "${snapshot}/newszxcn-email" ]]; then
-    install -m 0755 "${snapshot}/newszxcn-email" "${CLI_PATH}" || return 1
-  elif [[ -f "${snapshot}/installer.absent" ]]; then
-    rm -f "${CLI_PATH}"
+  if [[ "${keep_installer}" != "true" ]]; then
+    if [[ -f "${snapshot}/newszxcn-email" ]]; then
+      install -m 0755 "${snapshot}/newszxcn-email" "${CLI_PATH}" || return 1
+    elif [[ -f "${snapshot}/installer.absent" ]]; then
+      rm -f "${CLI_PATH}"
+    fi
   fi
   if [[ "${restore_database}" == "true" ]]; then
     rm -f "${INSTALL_DIR}/data/lanqin.db-wal" "${INSTALL_DIR}/data/lanqin.db-shm"
-    install -m 0600 "${snapshot}/database.db" "${INSTALL_DIR}/data/lanqin.db" || return 1
+    local db_mode db_uid db_gid
+    db_mode="$(stat -c '%a' "${INSTALL_DIR}/data/lanqin.db" 2>/dev/null || stat -f '%Lp' "${INSTALL_DIR}/data/lanqin.db")" || return 1
+    db_uid="$(stat -c '%u' "${INSTALL_DIR}/data/lanqin.db" 2>/dev/null || stat -f '%u' "${INSTALL_DIR}/data/lanqin.db")" || return 1
+    db_gid="$(stat -c '%g' "${INSTALL_DIR}/data/lanqin.db" 2>/dev/null || stat -f '%g' "${INSTALL_DIR}/data/lanqin.db")" || return 1
+    install -m "${db_mode}" -o "${db_uid}" -g "${db_gid}" "${snapshot}/database.db" "${INSTALL_DIR}/data/lanqin.db" || return 1
   fi
   if [[ -d "${snapshot}/certs" ]]; then
     rm -rf "${CERT_DIR}"
@@ -1615,9 +1621,20 @@ do_update() {
 do_rollback() {
   require_installation
   [[ -f "${ROLLBACK_POINTER}" ]] || fail "没有可用的完整回滚快照。"
-  local confirm="${LANQIN_ROLLBACK_CONFIRM:-}" image timestamp emergency_backup
+  local confirm="${LANQIN_ROLLBACK_CONFIRM:-}" image timestamp emergency_backup snapshot target_version current_version snapshot_time
+  snapshot="$(tr -d '\r\n' < "${ROLLBACK_POINTER}")"
+  [[ -s "${snapshot}/image" && -s "${snapshot}/database.db" ]] || fail "回滚快照不完整。"
+  target_version="$(cat "${snapshot}/version" 2>/dev/null || printf '未知')"
+  image="$(current_image_id || true)"
+  current_version="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "${image}" 2>/dev/null || printf '未知')"
+  snapshot_time="${snapshot##*/cli-rollback-}"
+  log "当前版本：${current_version}；目标快照版本：${target_version}；快照标识（UTC）：${snapshot_time}"
+  if [[ "${current_version}" == "${target_version}" ]]; then
+    warn "目标与当前版本相同：版本号不变，将恢复历史数据库和配置并重建容器。"
+  fi
+  warn "此操作覆盖当前数据库；快照之后的数据库记录将回退。普通故障请优先查看日志或重启服务。"
   if [[ -z "${confirm}" ]] && has_tty; then
-    read -r -p "回滚会用更新前数据库覆盖当前数据库，确认继续吗？[y/N]: " confirm </dev/tty
+    read -r -p "将恢复上述快照并覆盖数据库，确认继续吗？[y/N]: " confirm </dev/tty
   fi
   [[ "${confirm}" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || { success "已取消回滚。"; return 0; }
   acquire_update_lock
@@ -1627,9 +1644,10 @@ do_rollback() {
   emergency_backup="${INSTALL_DIR}/data/backups/pre-rollback-${timestamp}.db"
   backup_database "${emergency_backup}" "${image}" || fail "当前数据库备份失败，已取消回滚。"
   prune_cli_backup_history
-  restore_update_snapshot || fail "完整回滚失败，请检查回滚快照和服务日志。"
+  # Pin the confirmed snapshot and retain the fixed management script.
+  restore_update_snapshot "${snapshot}" true true || fail "完整回滚失败，请检查回滚快照和服务日志。"
   log "回滚前数据库已保留：${emergency_backup}"
-  success "已恢复镜像、数据库、Compose、环境配置、安装脚本和 Nginx 配置。"
+  success "已恢复镜像、数据库、Compose、环境及 Nginx 配置；保留当前管理脚本。"
   release_update_lock
 }
 
@@ -2012,7 +2030,7 @@ render_installed_menu() {
   prompt_text '6. 查看实时日志\n\n'
   prompt_text '证书与恢复\n'
   prompt_text '7. 管理 SSL 证书\n'
-  prompt_text '8. 回滚到上次更新前版本\n\n'
+  prompt_text '8. 恢复上次快照（含数据库与配置）\n\n'
   prompt_text '账号与帮助\n'
   prompt_text '9. 邮箱后台配置指南\n'
   prompt_text '10. 查看管理员登录信息\n'

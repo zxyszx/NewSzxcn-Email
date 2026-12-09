@@ -24,5 +24,6 @@ mkdir -p /data/logs
 postconf -e "maillog_file = /data/logs/postfix.log"
 postconf -e "maillog_file_prefixes = /var, /dev/stdout, /data"
 postconf -e "header_checks = regexp:/etc/postfix/header_checks"
+/usr/local/bin/prepare-maildb
 postfix check
 exec postfix start-fg

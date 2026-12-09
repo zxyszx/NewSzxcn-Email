@@ -53,6 +53,8 @@ if [ -n "$LANQIN_SUBMISSION_ADDR$LANQIN_SUBMISSION_TLS_ADDR" ] && { [ "$TLS_CERT
 fi
 export LANQIN_SUBMISSION_ADDR LANQIN_SUBMISSION_TLS_ADDR
 
+/usr/local/bin/prepare-maildb
+
 postconf -e "myhostname = ${LANQIN_PUBLIC_HOSTNAME}"
 postconf -e "myorigin = ${LANQIN_PUBLIC_HOSTNAME}"
 postconf -e "smtpd_tls_cert_file = ${TLS_CERT}"
@@ -86,5 +88,6 @@ wait "$bootstrap_pid" 2>/dev/null || true
 
 /usr/local/bin/lanqin-rspamd-sync-dkim --once || true
 
+/usr/local/bin/prepare-maildb
 postfix check
 exec /usr/bin/supervisord -c /etc/supervisor/conf.d/lanqin.conf
