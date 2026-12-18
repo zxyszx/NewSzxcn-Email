@@ -12,6 +12,13 @@ import (
 type SystemSettings struct {
 	PublicHostname                     string   `json:"publicHostname"`
 	PublicBaseURL                      string   `json:"publicBaseUrl"`
+	SMTPEnabled                        bool     `json:"smtpEnabled"`
+	SMTPRelayEnabled                   bool     `json:"smtpRelayEnabled"`
+	SMTPRelayHost                      string   `json:"smtpRelayHost"`
+	SMTPRelayPort                      string   `json:"smtpRelayPort"`
+	SMTPRelayUsername                  string   `json:"smtpRelayUsername"`
+	SMTPRelayPasswordSet               bool     `json:"smtpRelayPasswordSet"`
+	SMTPRelayRequireTLS                bool     `json:"smtpRelayRequireTls"`
 	SMTPHost                           string   `json:"smtpHost"`
 	SMTPPort                           string   `json:"smtpPort"`
 	SMTPUsername                       string   `json:"smtpUsername"`
@@ -55,6 +62,14 @@ type SystemSettings struct {
 type systemSettingsUpdate struct {
 	PublicHostname                  string    `json:"publicHostname"`
 	PublicBaseURL                   string    `json:"publicBaseUrl"`
+	SMTPSection                     string    `json:"smtpSection"`
+	SMTPEnabled                     bool      `json:"smtpEnabled"`
+	SMTPRelayEnabled                bool      `json:"smtpRelayEnabled"`
+	SMTPRelayHost                   string    `json:"smtpRelayHost"`
+	SMTPRelayPort                   string    `json:"smtpRelayPort"`
+	SMTPRelayUsername               string    `json:"smtpRelayUsername"`
+	SMTPRelayPassword               string    `json:"smtpRelayPassword"`
+	SMTPRelayRequireTLS             bool      `json:"smtpRelayRequireTls"`
 	SMTPHost                        string    `json:"smtpHost"`
 	SMTPPort                        string    `json:"smtpPort"`
 	SMTPUsername                    string    `json:"smtpUsername"`
@@ -158,52 +173,70 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, err)
 		return
 	}
-	next := a.config()
+	previous := a.config()
+	next := previous
+	if req.SMTPSection == "smtp" || req.SMTPSection == "relay" {
+		next = splitSMTPChannels(previous)
+		if err := updateSMTPChannel(&next, req); err != nil {
+			badRequest(w, err)
+			return
+		}
+		if err := a.saveSystemSettings(r.Context(), next, false); err != nil {
+			respondError(w, http.StatusInternalServerError, "发信设置保存失败")
+			return
+		}
+		a.setConfig(next)
+		respondJSON(w, http.StatusOK, a.systemSettingsSnapshot())
+		return
+	}
+	if req.SMTPSection != "" && req.SMTPSection != "skip" {
+		badRequest(w, errors.New("未知发信设置"))
+		return
+	}
 	next.PublicHostname = normalizeHostname(req.PublicHostname)
 	if next.PublicHostname == "" {
 		badRequest(w, errors.New("publicHostname is required"))
 		return
 	}
 	next.PublicBaseURL = strings.TrimSpace(req.PublicBaseURL)
-	next.SMTPHost = strings.TrimSpace(req.SMTPHost)
-	next.SMTPPort = strings.TrimSpace(req.SMTPPort)
-	if next.SMTPPort == "" {
-		next.SMTPPort = "25"
-	}
-	if port, err := strconv.Atoi(next.SMTPPort); err != nil || port < 1 || port > 65535 {
-		badRequest(w, errors.New("smtpPort must be between 1 and 65535"))
-		return
-	}
-	next.SMTPUsername = strings.TrimSpace(req.SMTPUsername)
-	if strings.TrimSpace(req.SMTPPassword) != "" {
-		next.SMTPPassword = req.SMTPPassword
-	}
-	next.SMTPRequireTLS = req.SMTPRequireTLS
-	if req.SMTPRelayProviders != nil {
-		for _, provider := range *req.SMTPRelayProviders {
-			key := strings.ToLower(strings.TrimSpace(provider))
-			if key != "all" && key != "custom" && !smtpProviderExists(key) {
-				badRequest(w, errors.New("不支持的收件邮箱厂商"))
+	// Only old clients on a pre-split installation write the shared SMTP fields.
+	if req.SMTPSection == "" && !previous.SMTPSplit && (req.SMTPHost != "" || previous.SMTPHost == "") {
+		next.SMTPHost = strings.TrimSpace(req.SMTPHost)
+		next.SMTPPort = strings.TrimSpace(req.SMTPPort)
+		if next.SMTPPort == "" {
+			next.SMTPPort = "25"
+		}
+		if port, err := strconv.Atoi(next.SMTPPort); err != nil || port < 1 || port > 65535 {
+			badRequest(w, errors.New("smtpPort must be between 1 and 65535"))
+			return
+		}
+		next.SMTPUsername = strings.TrimSpace(req.SMTPUsername)
+		if strings.TrimSpace(req.SMTPPassword) != "" {
+			next.SMTPPassword = req.SMTPPassword
+		} else if previous.SMTPPassword != "" && (next.SMTPHost != previous.SMTPHost || next.SMTPPort != previous.SMTPPort || next.SMTPUsername != previous.SMTPUsername) {
+			badRequest(w, errors.New("更换 SMTP 主机、端口或用户名后，请重新输入密码"))
+			return
+		}
+		next.SMTPRequireTLS = req.SMTPRequireTLS
+		if err := setSMTPProviders(&next, req); err != nil {
+			badRequest(w, err)
+			return
+		}
+		setSMTPDirect(&next, req)
+		if err := normalizeSMTPRoutingConfig(&next); err != nil {
+			badRequest(w, err)
+			return
+		}
+		// Allow unrelated edits on older installations with a misconfigured relay.
+		routeChanged := previous.SMTPRelayProviders != next.SMTPRelayProviders || previous.SMTPRelayDomains != next.SMTPRelayDomains ||
+			previous.SMTPHost != next.SMTPHost || previous.SMTPPort != next.SMTPPort ||
+			smtpDirectConfig(previous).SMTPHost != next.SMTPDirectHost || smtpDirectConfig(previous).SMTPPort != next.SMTPDirectPort
+		if routeChanged && next.SMTPRelayProviders != "all" && next.SMTPRelayProviders != "none" {
+			if _, err := smtpRouteName(next, true); err != nil {
+				badRequest(w, err)
 				return
 			}
 		}
-		next.SMTPRelayProviders = strings.Join(*req.SMTPRelayProviders, ",")
-		if len(*req.SMTPRelayProviders) == 0 {
-			next.SMTPRelayProviders = "none"
-		}
-	}
-	if req.SMTPRelayDomains != nil {
-		next.SMTPRelayDomains = *req.SMTPRelayDomains
-	}
-	if req.SMTPDirectHost != nil {
-		next.SMTPDirectHost = strings.TrimSpace(*req.SMTPDirectHost)
-	}
-	if req.SMTPDirectPort != nil {
-		next.SMTPDirectPort = strings.TrimSpace(*req.SMTPDirectPort)
-	}
-	if err := normalizeSMTPRoutingConfig(&next); err != nil {
-		badRequest(w, err)
-		return
 	}
 	next.MaildirRoot = strings.TrimSpace(req.MaildirRoot)
 	if req.MaildirScanSeconds <= 0 {
@@ -237,10 +270,18 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	next.ReservedMailboxPrefixes = strings.Join(parseReservedPrefixes(req.ReservedMailboxPrefixes), ",")
 	next.ExternalIMAPEnabled = req.ExternalIMAPEnabled
 	if strings.TrimSpace(req.ExternalIMAPSecretKey) != "" {
+		if previous.ExternalIMAPSecretKey != "" && previous.ExternalIMAPSecretKey != strings.TrimSpace(req.ExternalIMAPSecretKey) {
+			badRequest(w, errors.New("已有加密密钥不可直接替换，以免现有凭据无法解密"))
+			return
+		}
 		next.ExternalIMAPSecretKey = strings.TrimSpace(req.ExternalIMAPSecretKey)
 	}
 	if req.ExternalIMAPSyncSeconds <= 0 {
 		req.ExternalIMAPSyncSeconds = 300
+	}
+	if req.ExternalIMAPSyncSeconds < 30 && req.ExternalIMAPSyncSeconds != previous.ExternalIMAPSyncSeconds {
+		badRequest(w, errors.New("外部 IMAP 同步间隔至少为 30 秒"))
+		return
 	}
 	next.ExternalIMAPSyncSeconds = req.ExternalIMAPSyncSeconds
 	next.ExternalIMAPAllowPrivateHosts = req.ExternalIMAPAllowPrivateHosts
@@ -288,28 +329,43 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
+	a.checkSMTPRoute(w, r, false)
+}
+
+func (a *App) handlePreviewSMTP(w http.ResponseWriter, r *http.Request) {
+	a.checkSMTPRoute(w, r, true)
+}
+
+func (a *App) checkSMTPRoute(w http.ResponseWriter, r *http.Request, preview bool) {
 	var req smtpTestRequest
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
-	cfg := a.config()
-	if strings.TrimSpace(cfg.SMTPHost) == "" {
-		badRequest(w, errors.New("SMTP 主机未设置"))
-		return
-	}
-	if strings.TrimSpace(cfg.SMTPPort) == "" {
-		cfg.SMTPPort = "25"
-	}
-	if _, err := strconv.Atoi(cfg.SMTPPort); err != nil {
-		badRequest(w, errors.New("SMTP 端口无效"))
-		return
-	}
 	to := normalizeEmail(req.To)
-	if to == "" || !strings.Contains(to, "@") {
+	if !validEmailAddress(to) {
 		badRequest(w, errors.New("收件邮箱无效"))
 		return
 	}
+	cfg := a.config()
+	if cfg.SMTPPort == "" {
+		cfg.SMTPPort = "25"
+	}
+	route, err := a.routeSMTPRecipient(r.Context(), cfg, to)
+	if err != nil {
+		respondError(w, http.StatusBadGateway, "暂时无法确认收件域名的发送路线，请稍后再试")
+		return
+	}
+	_, err = smtpRouteConfig(cfg, route)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	if preview {
+		respondJSON(w, http.StatusOK, map[string]any{"route": route, "fallback": route == "relay" && cfg.SMTPSplit && cfg.SMTPEnabled})
+		return
+	}
+
 	from := cfg.AdminEmail
 	if user := currentUser(r); user != nil && strings.Contains(user.Email, "@") {
 		from = user.Email
@@ -353,18 +409,26 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	if err := sendSMTPWithConfig(cfg, from, []string{to}, mimeBytes); err != nil {
+	route, err = submitSMTPRoute(cfg, route, from, []string{to}, mimeBytes)
+	if err != nil {
 		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
+	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "route": route})
 }
 
 func (a *App) systemSettingsSnapshot() SystemSettings {
-	cfg := a.config()
+	cfg := splitSMTPChannels(a.config())
 	return SystemSettings{
 		PublicHostname:                     cfg.PublicHostname,
 		PublicBaseURL:                      cfg.PublicBaseURL,
+		SMTPEnabled:                        cfg.SMTPEnabled,
+		SMTPRelayEnabled:                   cfg.SMTPRelayEnabled,
+		SMTPRelayHost:                      cfg.SMTPRelayHost,
+		SMTPRelayPort:                      cfg.SMTPRelayPort,
+		SMTPRelayUsername:                  cfg.SMTPRelayUsername,
+		SMTPRelayPasswordSet:               cfg.SMTPRelayPassword != "",
+		SMTPRelayRequireTLS:                cfg.SMTPRelayRequireTLS,
 		SMTPHost:                           cfg.SMTPHost,
 		SMTPPort:                           cfg.SMTPPort,
 		SMTPUsername:                       cfg.SMTPUsername,
@@ -423,6 +487,22 @@ func (a *App) loadPersistedSystemSettings(ctx context.Context) error {
 			cfg.PublicHostname = value
 		case "publicBaseUrl":
 			cfg.PublicBaseURL = value
+		case "smtpSplit":
+			cfg.SMTPSplit = value == "true"
+		case "smtpEnabled":
+			cfg.SMTPEnabled = value == "true"
+		case "smtpRelayEnabled":
+			cfg.SMTPRelayEnabled = value == "true"
+		case "smtpRelayHost":
+			cfg.SMTPRelayHost = value
+		case "smtpRelayPort":
+			cfg.SMTPRelayPort = value
+		case "smtpRelayUsername":
+			cfg.SMTPRelayUsername = value
+		case "smtpRelayPassword":
+			cfg.SMTPRelayPassword = value
+		case "smtpRelayRequireTls":
+			cfg.SMTPRelayRequireTLS = value == "true"
 		case "smtpRelayProviders":
 			cfg.SMTPRelayProviders = value
 		case "smtpRelayDomains":
@@ -523,6 +603,14 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config, clearPendingTe
 	values := map[string]string{
 		"publicHostname":                  cfg.PublicHostname,
 		"publicBaseUrl":                   cfg.PublicBaseURL,
+		"smtpSplit":                       strconv.FormatBool(cfg.SMTPSplit),
+		"smtpEnabled":                     strconv.FormatBool(cfg.SMTPEnabled),
+		"smtpRelayEnabled":                strconv.FormatBool(cfg.SMTPRelayEnabled),
+		"smtpRelayHost":                   cfg.SMTPRelayHost,
+		"smtpRelayPort":                   cfg.SMTPRelayPort,
+		"smtpRelayUsername":               cfg.SMTPRelayUsername,
+		"smtpRelayPassword":               cfg.SMTPRelayPassword,
+		"smtpRelayRequireTls":             strconv.FormatBool(cfg.SMTPRelayRequireTLS),
 		"smtpRelayProviders":              cfg.SMTPRelayProviders,
 		"smtpRelayDomains":                cfg.SMTPRelayDomains,
 		"smtpDirectHost":                  cfg.SMTPDirectHost,

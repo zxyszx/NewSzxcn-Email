@@ -39,6 +39,7 @@ type App struct {
 	pushSender         pushSender
 	pushMu             sync.Mutex
 	externalIMAP       externalIMAPClientFactory
+	externalIMAPReset  chan struct{}
 	turnstileURL       string
 	telegramURL        string
 	telegramPairMu     sync.Mutex
@@ -68,8 +69,15 @@ func (a *App) config() Config {
 
 func (a *App) setConfig(cfg Config) {
 	a.cfgMu.Lock()
+	reset := a.cfg.ExternalIMAPSyncSeconds != cfg.ExternalIMAPSyncSeconds || a.cfg.ExternalIMAPEnabled != cfg.ExternalIMAPEnabled
 	a.cfg = cfg
 	a.cfgMu.Unlock()
+	if reset {
+		select {
+		case a.externalIMAPReset <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (a *App) updateConfig(update func(*Config)) {
@@ -104,6 +112,7 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	db.SetMaxOpenConns(1)
 
 	a := &App{cfg: cfg, db: db, log: logger, now: time.Now, lookupIP: net.DefaultResolver.LookupIP, policy: NewHTMLPolicy(), maildirHealth: newMaildirSyncHealthTracker(), telegramURL: "https://api.telegram.org", telegramPairs: map[string]telegramPairing{}, telegramMailWake: make(chan struct{}, 1), backupTransfers: map[string]*backupTransfer{}}
+	a.externalIMAPReset = make(chan struct{}, 1)
 	a.externalIMAP = a
 	if err := a.configureSQLite(context.Background()); err != nil {
 		db.Close()

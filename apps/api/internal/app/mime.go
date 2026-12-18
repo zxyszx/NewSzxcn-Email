@@ -18,6 +18,8 @@ import (
 	"time"
 )
 
+var errSMTPUncertain = errors.New("SMTP 提交结果无法确认，邮件可能已被接收，已停止自动重发，请核对后再操作")
+
 const smtpSessionTimeout = 45 * time.Second
 
 const systemSenderDisplayName = "NewSzxcn Email Service"
@@ -151,10 +153,6 @@ func writeBase64(w io.Writer, data []byte) {
 	_, _ = w.Write([]byte("\r\n"))
 }
 
-func (a *App) sendSMTP(from string, recipients []string, mimeBytes []byte) error {
-	return sendSMTPWithConfig(a.config(), from, recipients, mimeBytes)
-}
-
 func sendSMTPWithConfig(cfg Config, from string, recipients []string, mimeBytes []byte) error {
 	addr := net.JoinHostPort(cfg.SMTPHost, cfg.SMTPPort)
 	var auth smtp.Auth
@@ -241,10 +239,13 @@ func sendSMTPMessage(client *smtp.Client, auth smtp.Auth, from string, recipient
 		return err
 	}
 	if _, err := wc.Write(mimeBytes); err != nil {
-		_ = wc.Close()
-		return err
+		return errSMTPUncertain
 	}
 	if err := wc.Close(); err != nil {
+		var reply *textproto.Error
+		if !errors.As(err, &reply) || reply.Code < 400 || reply.Code >= 600 {
+			return errSMTPUncertain
+		}
 		return err
 	}
 	// DATA success is final; a QUIT disconnect must not trigger duplicate delivery.

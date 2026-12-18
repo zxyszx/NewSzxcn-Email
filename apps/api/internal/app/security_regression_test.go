@@ -15,6 +15,7 @@ import (
 
 func TestLoginRateLimitByAccountExpires(t *testing.T) {
 	a := newTestApp(t)
+	stopTestWorkers(a) // The test advances a fake clock while checking the cooldown.
 	now := time.Date(2026, time.October, 24, 10, 0, 0, 0, time.UTC)
 	a.now = func() time.Time { return now }
 	server := httptest.NewServer(a.Router())

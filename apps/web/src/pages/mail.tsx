@@ -2929,7 +2929,7 @@ const sendQueueStatusOptions: { value: SendQueueStatus | "all"; label: string }[
   { value: "queued", label: "排队中" },
   { value: "sending", label: "发送中" },
   { value: "failed", label: "发送失败" },
-  { value: "delivered", label: "已投递" },
+  { value: "delivered", label: "已提交 SMTP" },
   { value: "canceled", label: "已取消" },
 ]
 
@@ -2995,6 +2995,7 @@ function SendQueueView({
             </SelectContent>
           </Select>
         </div>
+        <p className="text-xs text-muted-foreground">“已提交 SMTP”表示发信服务器已接收邮件，尚未确认收件方收到。后续拒收请查看退信。“已发送”文件夹保存的是发件副本。</p>
         <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
           <label className="min-w-0 space-y-1 text-xs font-medium">邮件标识<Input value={messageId} onChange={(event) => onMessageIdChange(event.target.value)} placeholder="Message-ID" className="h-11 min-w-0" /></label>
           <label className="min-w-0 space-y-1 text-xs font-medium">收件人<Input value={recipient} onChange={(event) => onRecipientChange(event.target.value)} placeholder="搜索邮箱地址" className="h-11 min-w-0" /></label>
@@ -3045,7 +3046,7 @@ function SendQueueRow({ item, compact, pending, onRetry, onCancel, onAudit, canM
           {item.status === "failed" && failure && <div className="mt-2 break-words text-xs text-destructive">{failure}</div>}
         </div>
         <div className="space-y-1 text-sm">
-          <div className="text-xs text-muted-foreground">{item.status === "delivered" && item.deliveredAt ? "投递时间" : "更新时间"}</div>
+          <div className="text-xs text-muted-foreground">{item.status === "delivered" && item.deliveredAt ? "提交时间" : "更新时间"}</div>
           <div className="break-words font-medium tabular-nums">{formatDateTime(item.status === "delivered" && item.deliveredAt ? item.deliveredAt : item.updatedAt || item.createdAt)}</div>
         </div>
         <div className={cn("flex flex-wrap gap-2", compact ? "justify-start" : "justify-end")}>
@@ -3069,7 +3070,7 @@ function SendQueueRow({ item, compact, pending, onRetry, onCancel, onAudit, canM
 }
 
 function SendQueueStatusBadge({ status }: { status: SendQueueStatus }) {
-  const label = status === "queued" ? "排队中" : status === "sending" ? "发送中" : status === "delivered" ? "已投递" : status === "failed" ? "发送失败" : "已取消"
+  const label = status === "queued" ? "排队中" : status === "sending" ? "发送中" : status === "delivered" ? "已提交 SMTP" : status === "failed" ? "发送失败" : "已取消"
   return (
     <Badge variant={status === "failed" ? "destructive" : status === "sending" || status === "queued" ? "secondary" : "outline"} className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal">
       {label}
@@ -4640,7 +4641,7 @@ function ComposeDialog({ mailboxes, mailbox, open, draft, limits, canSend, canMa
           draftDeleteFailed = true
         }
       }
-      toast({ title: payloads.length > 1 ? `已分别发送 ${payloads.length} 封邮件` : "发送成功", description: draftDeleteFailed ? "邮件已发送，但原草稿未能自动删除" : undefined })
+      toast({ title: payloads.length > 1 ? `已分别提交 ${payloads.length} 封邮件` : "邮件已提交发送", description: draftDeleteFailed ? "邮件已提交，但原草稿未能自动删除" : "提交不代表对方已收到，请留意退信或在发送队列查看处理记录" })
       setFiles([])
       setDraftId("")
       onSent()

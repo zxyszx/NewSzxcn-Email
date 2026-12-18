@@ -130,20 +130,26 @@ type externalIMAPOAuthState struct {
 	ExpiresAt     int64  `json:"expiresAt"`
 }
 
-func (a *App) externalIMAPWorker(ctx context.Context) {
+func (a *App) externalIMAPInterval() time.Duration {
 	interval := time.Duration(a.config().ExternalIMAPSyncSeconds) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Minute
+	if interval < 30*time.Second {
+		return 5 * time.Minute
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	return interval
+}
+
+func (a *App) externalIMAPWorker(ctx context.Context) {
+	timer := time.NewTimer(a.externalIMAPInterval())
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-a.externalIMAPReset:
+		case <-timer.C:
 			a.syncDueExternalIMAPAccounts(ctx)
 		}
+		timer.Reset(a.externalIMAPInterval())
 	}
 }
 
@@ -176,7 +182,7 @@ func (a *App) syncDueExternalIMAPAccounts(ctx context.Context) {
 		return
 	}
 	for _, id := range ids {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !a.config().ExternalIMAPEnabled {
 			return
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -291,6 +297,14 @@ func (a *App) handleUpdateExternalIMAPAccount(w http.ResponseWriter, r *http.Req
 	normalized, err := a.normalizeExternalIMAPPayload(r.Context(), req, false)
 	if err != nil {
 		badRequest(w, err)
+		return
+	}
+	if current.AuthMode == externalIMAPAuthOAuth2 {
+		badRequest(w, errors.New("OAuth 账号请通过原服务商重新授权"))
+		return
+	}
+	if strings.TrimSpace(normalized.Password) == "" && (!strings.EqualFold(normalized.Host, current.Host) || normalized.Port != current.Port || normalized.TLSMode != current.TLSMode || normalized.Username != current.Username) {
+		badRequest(w, errors.New("更改服务器、端口、加密方式或账号后，请重新填写外部邮箱授权码或密码"))
 		return
 	}
 	ciphertext := current.PasswordCiphertext

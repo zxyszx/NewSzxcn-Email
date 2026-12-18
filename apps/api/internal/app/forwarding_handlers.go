@@ -989,7 +989,7 @@ func formatForwardingVerificationWait(wait time.Duration) string {
 }
 
 func (a *App) sendForwardingVerificationEmail(ctx context.Context, userID, targetEmail, token string, now time.Time) (string, error) {
-	if strings.TrimSpace(a.config().SMTPHost) == "" {
+	if !smtpConfigured(a.config()) {
 		return "", errors.New("SMTP 未配置，无法发送验证邮件")
 	}
 	mb, err := a.primaryMailboxForUser(ctx, userID)

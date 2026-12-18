@@ -1852,7 +1852,7 @@ function MailboxManagement({
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
             <div>
               <h2 className="text-lg font-semibold leading-7">外部邮箱</h2>
-              <p className="text-sm text-muted-foreground">{externalAccounts.length} 个账号 · IMAP 收信</p>
+              <p className="text-sm text-muted-foreground">{externalAccounts.length} 个账号 · 仅用于收信，发信仍使用邮局配置</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <ExternalImapOAuthDialog provider="gmail" selectedMailbox={selectedMailbox} disabled={!selectedMailbox} pending={externalPending} onStart={onStartExternalOAuth} />
@@ -2528,7 +2528,8 @@ function ExternalImapDialog({ account, mailboxId, disabled, pending, onSubmit }:
               </Select>
             </Field>
           </div>
-          <Field label={account ? "密码（留空则不修改）" : "密码"}><PasswordInput name="password" required={!account} placeholder={account ? "不修改请留空" : "外部邮箱密码或授权码"} /></Field>
+          <p className="text-sm text-muted-foreground">{storageMode === "local" ? "定期同步邮件到本地邮箱，占用本地存储。" : "打开邮件时连接外部邮箱，不执行后台同步。"}请在外部邮箱的 IMAP 设置中获取服务器信息和授权码。</p>
+          <Field label={account ? "密码或授权码（修改服务器或账号时需重新输入）" : "密码或授权码"}><PasswordInput name="password" required={!account} placeholder={account ? "不修改请留空" : "外部邮箱密码或授权码"} /></Field>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex items-center gap-2 rounded-lg border p-3 text-sm"><Checkbox checked={syncReadState} onCheckedChange={(checked) => setSyncReadState(checked === true)} />同步已读状态</label>
             <label className="flex items-center gap-2 rounded-lg border p-3 text-sm"><Checkbox checked={enabled} onCheckedChange={(checked) => setEnabled(checked === true)} />启用此账号</label>

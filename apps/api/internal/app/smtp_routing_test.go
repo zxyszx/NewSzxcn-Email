@@ -74,6 +74,14 @@ func TestSMTPRoutingSettingsPersistenceAndValidation(t *testing.T) {
 	payload["smtpRelayDomains"] = "Example.COM,example.com"
 	payload["smtpDirectHost"] = "postfix"
 	payload["smtpDirectPort"] = "25"
+	payload["smtpHost"] = "127.0.0.1"
+	payload["smtpPort"] = "25"
+	if code := c.do("POST", "/api/admin/settings", payload, nil); code != 400 {
+		t.Fatal("local relay accepted", code)
+	}
+	payload["smtpHost"] = "relay.example.test"
+	payload["smtpPort"] = "587"
+	payload["smtpRequireTls"] = true
 	if status := c.do("POST", "/api/admin/settings", payload, &settings); status != 200 {
 		t.Fatal(status)
 	}
@@ -321,5 +329,272 @@ func TestSMTPRoutingLocalMailBypassesPublicMX(t *testing.T) {
 	var status string
 	if err := a.db.QueryRow(`SELECT status FROM send_queue WHERE id=?`, id).Scan(&status); err != nil || status != sendQueueStatusDelivered {
 		t.Fatal(status, err)
+	}
+}
+
+func TestSMTPRoutePreviewAndTestUseQueuePolicy(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	directHost, directPort, direct := startCapturingSMTP(t, 10)
+	relayHost, relayPort, relay := startCapturingSMTP(t, 10)
+	a.updateConfig(func(c *Config) {
+		c.SMTPRelayProviders = "microsoft,yahoo"
+		c.SMTPHost, c.SMTPPort = relayHost, relayPort
+		c.SMTPDirectHost, c.SMTPDirectPort = directHost, directPort
+	})
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	client := &testClient{t: t, server: ts}
+	const preview = "/api/admin/settings/preview-smtp"
+	const send = "/api/admin/settings/test-smtp"
+	if code := client.do("POST", preview, map[string]string{"to": "qa@rocketmail.com"}, nil); code != 401 {
+		t.Fatal(code)
+	}
+	if code := client.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != 200 {
+		t.Fatal(code)
+	}
+	for _, tc := range []struct{ to, route string }{{"qa@rocketmail.com", "relay"}, {"qa@hotmail.com", "relay"}, {"qa@outlook.com", "relay"}, {"qa@qq.com", "direct"}, {"qa@lanqin.local", "direct"}} {
+		payload := map[string]string{"to": tc.to}
+		var result struct{ Route string }
+		if code := client.do("POST", preview, payload, &result); code != 200 || result.Route != tc.route {
+			t.Fatal(tc, code, result)
+		}
+		if len(direct)+len(relay) != 0 {
+			t.Fatal("preview submitted mail")
+		}
+		result.Route = ""
+		if code := client.do("POST", send, payload, &result); code != 200 || result.Route != tc.route {
+			t.Fatal(tc, code, result)
+		}
+		expected := direct
+		if tc.route == "relay" {
+			expected = relay
+		}
+		select {
+		case <-expected:
+		case <-time.After(time.Second):
+			t.Fatal("wrong SMTP destination", tc)
+		}
+	}
+	a.updateConfig(func(c *Config) { c.SMTPHost, c.SMTPPort = directHost, directPort })
+	for _, path := range []string{preview, send} {
+		if code := client.do("POST", path, map[string]string{"to": "qa@rocketmail.com"}, nil); code != 400 {
+			t.Fatal(path, code)
+		}
+	}
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	id, err := a.enqueueSend(context.Background(), sendQueueInput{UserID: user.ID, MailboxID: mb.ID, Source: sendSourceWebmail, MailFrom: mb.Address, Recipients: []string{"qa@rocketmail.com", "qa@outlook.com"}, MIMEBytes: []byte("Subject: route\r\n\r\ntest\r\n"), Now: a.now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.processSendQueueItem(context.Background(), id)
+	var status, detail string
+	if err = a.db.QueryRow("SELECT status,last_error FROM send_queue WHERE id=?", id).Scan(&status, &detail); err != nil || status != "failed" || !strings.Contains(detail, "中继仍指向本机") || len(direct)+len(relay) != 0 {
+		t.Fatal(status, detail, err)
+	}
+}
+
+func TestSMTPIndependentChannelsPersistAndProtectCredentials(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(c *Config) {
+		c.SMTPRelayProviders = "microsoft,yahoo"
+		c.SMTPHost, c.SMTPPort = "relay.example.test", "587"
+		c.SMTPUsername, c.SMTPPassword, c.SMTPRequireTLS = "relay", "old-relay-secret", true
+	})
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != 200 {
+		t.Fatal(code)
+	}
+	const endpoint = "/api/admin/settings"
+	old := a.systemSettingsSnapshot()
+	if !old.SMTPRelayEnabled || !old.SMTPRelayPasswordSet || old.SMTPEnabled || old.SMTPPasswordSet || old.SMTPUsername != "" {
+		t.Fatal("legacy selective account mapped to the wrong channel")
+	}
+	normal := map[string]any{"smtpSection": "smtp", "smtpEnabled": true, "smtpHost": "normal.example.test", "smtpPort": "465", "smtpUsername": "normal", "smtpPassword": "normal-secret", "smtpRequireTls": true}
+	var result map[string]any
+	if code := admin.do("POST", endpoint, normal, &result); code != 200 {
+		t.Fatal(code)
+	}
+	for _, k := range []string{"smtpPassword", "smtpRelayPassword"} {
+		if _, ok := result[k]; ok {
+			t.Fatal("response contains a password")
+		}
+	}
+	relay := map[string]any{"smtpSection": "relay", "smtpRelayEnabled": true, "smtpRelayHost": "relay.example.test", "smtpRelayPort": "587", "smtpRelayUsername": "relay", "smtpRelayRequireTls": true, "smtpRelayProviders": []string{"microsoft", "yahoo"}}
+	if code := admin.do("POST", endpoint, relay, nil); code != 200 {
+		t.Fatal(code)
+	}
+	relay["smtpRelayHost"] = "other.example.test"
+	if code := admin.do("POST", endpoint, relay, nil); code != 400 {
+		t.Fatal("saved credential reused on changed host", code)
+	}
+	relay["smtpRelayPassword"] = "new-relay-secret"
+	if code := admin.do("POST", endpoint, relay, nil); code != 200 {
+		t.Fatal(code)
+	}
+	normal["smtpEnabled"] = false
+	normal["smtpPassword"] = ""
+	if code := admin.do("POST", endpoint, normal, nil); code != 200 {
+		t.Fatal(code)
+	}
+	a.updateConfig(func(c *Config) {
+		c.SMTPSplit = false
+		c.SMTPPassword = ""
+		c.SMTPRelayPassword = ""
+		c.SMTPRelayEnabled = false
+		c.SMTPEnabled = true
+	})
+	if err := a.loadPersistedSystemSettings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := a.config()
+	if !cfg.SMTPSplit || cfg.SMTPEnabled || !cfg.SMTPRelayEnabled || cfg.SMTPPassword != "normal-secret" || cfg.SMTPRelayPassword != "new-relay-secret" || cfg.SMTPRelayHost != "other.example.test" || cfg.SMTPHost != "normal.example.test" {
+		t.Fatal("channels were not persisted independently")
+	}
+}
+
+func TestSMTPSplitRoutingAndFallback(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	ctx := context.Background()
+	host, normalPort, normal := startCapturingSMTP(t, 10)
+	_, relayPort, relay := startCapturingSMTP(t, 10)
+	_, directPort, direct := startCapturingSMTP(t, 10)
+	cfg := a.config()
+	cfg.SMTPSplit, cfg.SMTPRelayEnabled, cfg.SMTPEnabled = true, true, true
+	cfg.SMTPHost, cfg.SMTPPort = host, normalPort
+	cfg.SMTPRelayHost, cfg.SMTPRelayPort = host, relayPort
+	cfg.SMTPRelayProviders = "microsoft,yahoo"
+	cfg.SMTPDirectHost, cfg.SMTPDirectPort = host, directPort
+	for _, tc := range []struct{ addr, route string }{{"a@outlook.com", "relay"}, {"a@rocketmail.com", "relay"}, {"b@qq.com", "smtp"}, {"a@lanqin.local", "direct"}} {
+		if got, err := a.routeSMTPRecipient(ctx, cfg, tc.addr); got != tc.route || err != nil {
+			t.Fatal(tc, got, err)
+		}
+	}
+	cfg.SMTPRelayProviders = "all"
+	if route, _ := a.routeSMTPRecipient(ctx, cfg, "b@qq.com"); route != "relay" {
+		t.Fatal(route)
+	}
+	cfg.SMTPRelayEnabled = false
+	if route, _ := a.routeSMTPRecipient(ctx, cfg, "a@outlook.com"); route != "smtp" {
+		t.Fatal(route)
+	}
+	cfg.SMTPRelayEnabled = true
+	cfg.SMTPRelayProviders = "microsoft,yahoo"
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	a.setConfig(cfg)
+	send := func(recipients []string, want string) {
+		t.Helper()
+		id, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, Source: sendSourceWebmail, MailFrom: mb.Address, Recipients: recipients, MIMEBytes: []byte("Subject: test\r\n\r\nhello\r\n"), Now: a.now()})
+		if err != nil || id == "" {
+			t.Fatal("queue unavailable", err)
+		}
+		a.processSendQueueItem(ctx, id)
+		var status string
+		if err := a.db.QueryRow("SELECT status FROM send_queue WHERE id=?", id).Scan(&status); err != nil || status != want {
+			t.Fatal(status, err)
+		}
+	}
+	send([]string{"a@hotmail.com", "a@qq.com", mb.Address}, "delivered")
+	if len(normal) != 1 || len(relay) != 1 || len(direct) != 1 {
+		t.Fatal("mixed recipients sent on wrong channels")
+	}
+	cfg.SMTPRelayRequireTLS = true // Fake relay does not offer STARTTLS.
+	a.setConfig(cfg)
+	send([]string{"b@rocketmail.com"}, "delivered")
+	if len(normal) != 2 || len(relay) != 1 || len(direct) != 1 {
+		t.Fatal("did not fall back to normal SMTP exactly once")
+	}
+	cfg.SMTPRequireTLS = true
+	a.setConfig(cfg)
+	send([]string{"b@rocketmail.com"}, "failed")
+	cfg.SMTPRelayRequireTLS = false
+	a.setConfig(cfg)
+	send([]string{"a@qq.com", "b@rocketmail.com"}, "failed")
+	if len(relay) != 2 {
+		t.Fatal("ordinary SMTP failure blocked relay group")
+	}
+	<-relay
+	cfg.SMTPRelayRequireTLS = true
+	cfg.SMTPEnabled = false
+	cfg.SMTPHost = ""
+	a.setConfig(cfg)
+	send([]string{"c@rocketmail.com"}, "failed")
+	if len(normal) != 2 || len(relay) != 1 || len(direct) != 1 {
+		t.Fatal("failure bypassed policy")
+	}
+	cfg.SMTPRelayRequireTLS = false
+	a.setConfig(cfg)
+	send([]string{"d@rocketmail.com", "e@qq.com"}, "delivered")
+	if len(normal) != 2 || len(relay) != 2 || len(direct) != 2 {
+		t.Fatal("relay-only mode failed")
+	}
+}
+
+func TestSMTPLegacyChannelMapping(t *testing.T) {
+	for _, tc := range []struct {
+		host, port string
+		enabled    bool
+	}{{"postfix", "25", false}, {"127.0.0.1", "25", false}, {"smtp.example.test", "587", true}} {
+		cfg := splitSMTPChannels(Config{SMTPHost: tc.host, SMTPPort: tc.port, SMTPRelayProviders: "all"})
+		if cfg.SMTPEnabled != tc.enabled || cfg.SMTPRelayEnabled || !tc.enabled && cfg.SMTPDirectHost != tc.host {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestSMTPMixedMXFailureOnlyRetriesUnresolvedDomain(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	ctx := context.Background()
+	host, relayPort, relay := startCapturingSMTP(t, 4)
+	_, directPort, direct := startCapturingSMTP(t, 4)
+	a.updateConfig(func(c *Config) {
+		c.SMTPSplit, c.SMTPRelayEnabled, c.SMTPEnabled = true, true, false
+		c.SMTPRelayHost, c.SMTPRelayPort, c.SMTPRelayProviders = host, relayPort, "microsoft,yahoo"
+		c.SMTPDirectHost, c.SMTPDirectPort = host, directPort
+	})
+	calls := 0
+	a.lookupMX = func(_ context.Context, domain string) ([]*net.MX, error) {
+		calls++
+		if domain != "company.example" {
+			t.Fatal(domain)
+		}
+		if calls == 1 {
+			return nil, errors.New("temporary DNS failure")
+		}
+		return []*net.MX{{Host: "tenant.mail.protection.outlook.com."}}, nil
+	}
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	id, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, Source: sendSourceForwarding, MailFrom: mb.Address, Recipients: []string{"one@company.example", "two@company.example", "three@rocketmail.com", "four@qq.com"}, MIMEBytes: []byte("Subject: test\r\n\r\nhello\r\n")})
+	if err != nil || id == "" {
+		t.Fatal("queue unavailable", err)
+	}
+	for i, want := range []string{"failed", "delivered"} {
+		if i > 0 {
+			if _, err := a.db.Exec("UPDATE send_queue SET next_attempt_at=? WHERE id=?", a.now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.processSendQueueItem(ctx, id)
+		var status string
+		var receipts int
+		if err := a.db.QueryRow("SELECT status,(SELECT COUNT(*) FROM send_queue_recipient_receipts WHERE queue_id=?) FROM send_queue WHERE id=?", id, id).Scan(&status, &receipts); err != nil {
+			t.Fatal(err)
+		}
+		if status != want || receipts != 2+2*i || calls != i+1 || len(direct) != 1 || len(relay) != 1+i {
+			t.Fatal(status, receipts, calls, len(direct), len(relay))
+		}
+	}
+}
+
+func TestSMTPDirectCannotReplaceEnabledRelay(t *testing.T) {
+	cfg := Config{SMTPSplit: true, SMTPRelayEnabled: true, SMTPRelayHost: "relay.example.test", SMTPRelayPort: "2525", SMTPRelayProviders: "microsoft", SMTPDirectHost: "postfix", SMTPDirectPort: "25"}
+	host, port := cfg.SMTPRelayHost, cfg.SMTPRelayPort
+	if err := updateSMTPChannel(&cfg, systemSettingsUpdate{SMTPSection: "smtp", SMTPDirectHost: &host, SMTPDirectPort: &port}); err == nil {
+		t.Fatal("two routes now use the same endpoint")
 	}
 }

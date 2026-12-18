@@ -2,7 +2,7 @@ package app
 
 import (
 	"bufio"
-	"fmt"
+	"errors"
 	"io"
 	"net"
 	"net/smtp"
@@ -12,8 +12,9 @@ import (
 )
 
 func TestSMTPRelayDeliveryResultUsesDataAcknowledgment(t *testing.T) {
-	for _, accepted := range []bool{true, false} {
-		t.Run(fmt.Sprintf("accepted=%t", accepted), func(t *testing.T) {
+	for _, result := range []string{"accepted", "rejected", "disconnected"} {
+		accepted := result == "accepted"
+		t.Run(result, func(t *testing.T) {
 			conn, server := net.Pipe()
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
@@ -41,6 +42,9 @@ func TestSMTPRelayDeliveryResultUsesDataAcknowledgment(t *testing.T) {
 								break
 							}
 						}
+						if result == "disconnected" {
+							return
+						}
 						if accepted {
 							_, _ = io.WriteString(server, "250 Message queued\r\n")
 						} else {
@@ -61,6 +65,9 @@ func TestSMTPRelayDeliveryResultUsesDataAcknowledgment(t *testing.T) {
 			err = sendSMTPMessage(client, nil, "sender@example.com", []string{"recipient@example.com"}, []byte("Subject: test\r\n\r\nmessage\r\n"))
 			_ = client.Close()
 			<-done
+			if errors.Is(err, errSMTPUncertain) != (result == "disconnected") {
+				t.Fatalf("incorrect DATA outcome %v", err)
+			}
 			if accepted && err != nil {
 				t.Fatalf("accepted message incorrectly marked for retry: %v", err)
 			}

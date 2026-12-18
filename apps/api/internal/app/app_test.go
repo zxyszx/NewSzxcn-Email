@@ -796,6 +796,15 @@ func TestExternalIMAPAccountEncryptsPasswordAndDoesNotReturnSecret(t *testing.T)
 	if _, ok := list.Items[0]["password"]; ok {
 		t.Fatalf("list response exposed password field: %+v", list.Items[0])
 	}
+	payload["password"] = ""
+	payload["name"] = "Renamed"
+	if code := admin.do("POST", "/api/me/external-imap-accounts/"+created.ID, payload, nil); code != 200 {
+		t.Fatal("safe edit failed", code)
+	}
+	payload["port"] = 1993
+	if code := admin.do("POST", "/api/me/external-imap-accounts/"+created.ID, payload, nil); code != 400 {
+		t.Fatal("changed endpoint without new credentials", code)
+	}
 }
 
 func TestExternalIMAPDisabledByDefaultAndAdminSettings(t *testing.T) {
@@ -834,6 +843,18 @@ func TestExternalIMAPDisabledByDefaultAndAdminSettings(t *testing.T) {
 	update["externalImapOutlookClientSecret"] = "outlook-secret"
 	if code := admin.do("POST", "/api/admin/settings", update, &settings); code != http.StatusOK || !settings.ExternalIMAPEnabled || !settings.ExternalIMAPSecretSet || settings.ExternalIMAPSyncSeconds != 120 || !settings.ExternalIMAPAllowPrivateHosts || !settings.ExternalIMAPGmailClientSecretSet || !settings.ExternalIMAPOutlookClientSecretSet {
 		t.Fatalf("enable external imap code=%d settings=%+v", code, settings)
+	}
+	update["externalImapSecretKey"] = "changed-secret"
+	if code := admin.do("POST", "/api/admin/settings", update, nil); code != 400 {
+		t.Fatal("unprotected key replacement", code)
+	}
+	update["externalImapSecretKey"] = ""
+	update["externalImapSyncSeconds"] = 1
+	if code := admin.do("POST", "/api/admin/settings", update, nil); code != 400 {
+		t.Fatal("unsafe sync interval", code)
+	}
+	if a.externalIMAPInterval() != 120*time.Second {
+		t.Fatal("sync interval update ignored")
 	}
 	if settings.ExternalIMAPGmailClientID != "gmail-client" || settings.ExternalIMAPOutlookClientID != "outlook-client" {
 		t.Fatalf("oauth client ids not saved: %+v", settings)

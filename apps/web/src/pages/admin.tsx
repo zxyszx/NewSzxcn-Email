@@ -28,7 +28,7 @@ import { hasAnyPermission, hasPermission } from "@/lib/permissions"
 import type { BackupTransfer, DeliveryEvent, PermissionKey, TelegramPairing } from "@/lib/api-types"
 
 type Section = "overview" | "users" | "permissionGroups" | "domains" | "mailboxes" | "aliases" | "messages" | "sendAudit" | "backups" | "settings"
-type SettingsTab = "base" | "smtp" | "storage" | "mail" | "notifications" | "externalImap" | "templates" | "security"
+type SettingsTab = "base" | "smtp" | "relay" | "storage" | "mail" | "notifications" | "externalImap" | "templates" | "security"
 type PendingConfirm = { title: string; description?: string; confirmText: string; onConfirm: () => void }
 
 const sectionMeta: Record<Section, { label: string; description: string }> = {
@@ -247,7 +247,7 @@ function OverviewSection({ overview, domains, domainsAvailable, settings, settin
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
             <OverviewMetric icon={<Send />} label="今日发送" value={overview?.todaySent || 0} tone="primary" />
             <OverviewMetric icon={<Download />} label="今日接收" value={overview?.todayReceived || 0} tone="success" />
-            <OverviewMetric icon={<CheckCircle2 />} label="发送成功" value={overview?.sendDelivered || 0} tone="success" />
+            <OverviewMetric icon={<CheckCircle2 />} label="已提交 SMTP" value={overview?.sendDelivered || 0} tone="success" />
             <OverviewMetric icon={<AlertCircle />} label="发送失败" value={overview?.sendFailed || 0} tone={(overview?.sendFailed || 0) > 0 ? "danger" : "muted"} />
             <OverviewMetric icon={<Clock3 />} label="队列邮件" value={overview?.queueMessages || 0} tone={(overview?.queueMessages || 0) > 0 ? "warning" : "muted"} />
             <OverviewMetric icon={<Mail />} label="未读邮件" value={overview?.unreadMessages || 0} tone={(overview?.unreadMessages || 0) > 0 ? "primary" : "muted"} />
@@ -263,14 +263,14 @@ function OverviewSection({ overview, domains, domainsAvailable, settings, settin
             <div className="grid grid-cols-3 gap-2">
               <DashboardStatusItem label="系统" status={<LightStatus state="success" label="运行中" />} />
               <DashboardStatusItem label="DNS" status={!domainsAvailable ? <LightStatus state="muted" label="不可查看" /> : <LightStatus state={dnsOK ? "success" : dnsWarning ? "warning" : "muted"} label={dnsOK ? "正常" : dnsWarning ? "部分正常" : domains.length ? "未检测" : "未配置"} />} />
-              <DashboardStatusItem label="SMTP" status={!settingsAvailable ? <LightStatus state="muted" label="不可查看" /> : <LightStatus state={settings?.smtpHost ? "success" : "warning"} label={settings?.smtpHost ? "已配置" : "未配置"} />} />
+              <DashboardStatusItem label="SMTP" status={!settingsAvailable ? <LightStatus state="muted" label="不可查看" /> : <LightStatus state={settings ? "success" : "warning"} label={settings?.smtpRelayEnabled ? "分流已开启" : settings?.smtpEnabled ? "普通 SMTP" : "本机直发"} />} />
             </div>
           </div>
           <div className="rounded-md border border-border/80 px-3 py-2">
             <DashboardGroupTitle>服务信息</DashboardGroupTitle>
             <div className="grid gap-2">
               <DashboardInfoItem label="公网地址" value={!settingsAvailable ? "不可查看" : settings?.publicBaseUrl || "-"} onCopy={settings?.publicBaseUrl ? () => copyOverviewValue(settings.publicBaseUrl, "公网地址", toast) : undefined} />
-              <DashboardInfoItem label="SMTP" value={!settingsAvailable ? "不可查看" : settings?.smtpHost ? `${settings.smtpHost}:${settings.smtpPort}` : "未配置"} onCopy={settings?.smtpHost ? () => copyOverviewValue(`${settings.smtpHost}:${settings.smtpPort}`, "SMTP 地址", toast) : undefined} />
+              <DashboardInfoItem label="默认发信" value={!settingsAvailable ? "不可查看" : settings?.smtpEnabled ? settings.smtpHost + ":" + settings.smtpPort : "本机 Postfix"} />
             </div>
           </div>
           <div className="rounded-md border border-border/80 px-3 py-2">
@@ -316,7 +316,7 @@ function setupChecklist(overview: AdminOverview | undefined, domains: Domain[], 
     { key: "domain", title: "添加邮件域名", detail: hasDomain ? `${domains.length} 个域名已添加` : "先添加 example.com 这样的邮件域名", done: hasDomain, section: "domains" as Section },
     { key: "dns", title: "完成 DNS 检测", detail: dnsReady ? "至少一个域名 DNS 正常" : "配置 MX、SPF、DKIM、DMARC 后执行检测", done: dnsReady, section: "domains" as Section },
     { key: "mailbox", title: "创建邮箱", detail: hasMailbox ? `${overview?.activeMailboxes || 0} 个活跃邮箱` : "给管理员或普通账号创建第一个邮箱", done: hasMailbox, section: "mailboxes" as Section },
-    { key: "smtp", title: "确认发信链路", detail: settings?.smtpHost ? `内置 Postfix：${settings.smtpHost}:${settings.smtpPort}` : "默认使用内置 Postfix", done: true, section: "settings" as Section },
+    { key: "smtp", title: "确认发信链路", detail: settings?.smtpRelayEnabled ? "已启用按厂商分流" : settings?.smtpEnabled ? "普通 SMTP · " + settings.smtpHost : "默认使用内置 Postfix", done: true, section: "settings" as Section },
     { key: "mail", title: "完成收发测试", detail: hasMail ? `${overview?.messages || 0} 封邮件已入库` : "发送或接收一封测试邮件", done: hasMail, section: "messages" as Section },
   ]
 }
@@ -1581,13 +1581,8 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
   const canResetTemplates = hasPermission(user, "admin.templates.reset")
   const templates = useQuery({ queryKey: ["admin", "mail-templates"], queryFn: api.mailTemplates, enabled: canViewTemplates })
   const requestedTab = initialTab as SettingsTab | undefined
-  const [settingsTab, setSettingsTab] = React.useState<SettingsTab>(() => requestedTab && ["base", "smtp", "storage", "mail", "externalImap", "templates", "security"].includes(requestedTab) ? requestedTab : "base")
+  const [settingsTab, setSettingsTab] = React.useState<SettingsTab>(() => requestedTab && ["base", "smtp", "relay", "storage", "mail", "externalImap", "templates", "security"].includes(requestedTab) ? requestedTab : "base")
   const maildirHealth = useQuery({ queryKey: ["admin", "maildir-sync", "health"], queryFn: api.maildirSyncHealth, enabled: canSettingsView && settingsTab === "storage" })
-  const [smtpRequireTls, setSmtpRequireTls] = React.useState(() => settings?.smtpRequireTls ?? false)
-  const [smtpRelayProviders, setSmtpRelayProviders] = React.useState<string[]>(() => settings?.smtpRelayProviders ?? ["all"])
-  const [smtpRelayDomains, setSmtpRelayDomains] = React.useState(() => settings?.smtpRelayDomains || "")
-  const [smtpDirectHost, setSmtpDirectHost] = React.useState(() => settings?.smtpDirectHost || "127.0.0.1")
-  const [smtpDirectPort, setSmtpDirectPort] = React.useState(() => settings?.smtpDirectPort || "25")
   const [allowInsecureHttp, setAllowInsecureHttp] = React.useState(() => settings?.allowInsecureHttp ?? true)
   const [openRegistration, setOpenRegistration] = React.useState(() => settings?.openRegistration ?? false)
   const [twoFactorEnabled, setTwoFactorEnabled] = React.useState(() => settings?.twoFactorEnabled ?? false)
@@ -1600,11 +1595,6 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
   const [externalImapAllowPrivateHosts, setExternalImapAllowPrivateHosts] = React.useState(() => settings?.externalImapAllowPrivateHosts ?? false)
   React.useEffect(() => {
     if (!settings) return
-    setSmtpRequireTls(settings.smtpRequireTls)
-    setSmtpRelayProviders(settings.smtpRelayProviders ?? ["all"])
-    setSmtpRelayDomains(settings.smtpRelayDomains || "")
-    setSmtpDirectHost(settings.smtpDirectHost || "127.0.0.1")
-    setSmtpDirectPort(settings.smtpDirectPort || "25")
     setAllowInsecureHttp(settings.allowInsecureHttp)
     setOpenRegistration(settings.openRegistration)
     setTwoFactorEnabled(settings.twoFactorEnabled)
@@ -1620,15 +1610,7 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
     mutationFn: (form: FormData) => api.updateSystemSettings({
       publicHostname: fieldValue(form, "publicHostname", settings?.publicHostname || ""),
       publicBaseUrl: fieldValue(form, "publicBaseUrl", settings?.publicBaseUrl || ""),
-      smtpHost: fieldValue(form, "smtpHost", settings?.smtpHost || ""),
-      smtpPort: fieldValue(form, "smtpPort", settings?.smtpPort || "25"),
-      smtpUsername: fieldValue(form, "smtpUsername", settings?.smtpUsername || ""),
-      smtpPassword: fieldValue(form, "smtpPassword", ""),
-      smtpRequireTls,
-      smtpRelayProviders,
-      smtpRelayDomains,
-      smtpDirectHost,
-      smtpDirectPort,
+      smtpSection: "skip",
       maildirRoot: fieldValue(form, "maildirRoot", settings?.maildirRoot || ""),
       maildirScanSeconds: fieldNumber(form, "maildirScanSeconds", settings?.maildirScanSeconds || 30),
       sessionTtlHours: fieldNumber(form, "sessionTtlHours", settings?.sessionTtlHours || 168),
@@ -1644,10 +1626,10 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
       userMailboxApplyEnabled,
       userMailboxDomainIds,
       reservedMailboxPrefixes: fieldValue(form, "reservedMailboxPrefixes", settings?.reservedMailboxPrefixes || ""),
-      externalImapEnabled,
+      externalImapEnabled: settingsTab === "externalImap" ? externalImapEnabled : !!settings?.externalImapEnabled,
       externalImapSecretKey: fieldValue(form, "externalImapSecretKey", ""),
       externalImapSyncSeconds: fieldNumber(form, "externalImapSyncSeconds", settings?.externalImapSyncSeconds || 300),
-      externalImapAllowPrivateHosts,
+      externalImapAllowPrivateHosts: settingsTab === "externalImap" ? externalImapAllowPrivateHosts : !!settings?.externalImapAllowPrivateHosts,
       externalImapGmailClientId: fieldValue(form, "externalImapGmailClientId", settings?.externalImapGmailClientId || ""),
       externalImapGmailClientSecret: fieldValue(form, "externalImapGmailClientSecret", ""),
       externalImapOutlookClientId: fieldValue(form, "externalImapOutlookClientId", settings?.externalImapOutlookClientId || ""),
@@ -1712,7 +1694,8 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
   const tabs: { key: typeof settingsTab; label: string }[] = [
     ...(canSettingsView ? [
       { key: "base" as const, label: "基础" },
-      { key: "smtp" as const, label: "SMTP" },
+      { key: "smtp" as const, label: "普通 SMTP" },
+      { key: "relay" as const, label: "发信分流" },
       { key: "storage" as const, label: "存储" },
       { key: "mail" as const, label: "邮件" },
       { key: "externalImap" as const, label: "外部 IMAP" },
@@ -1724,16 +1707,24 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
     if (tabs.some((tab) => tab.key === settingsTab)) return
     setSettingsTab(tabs[0]?.key || "base")
   }, [settingsTab, tabs])
+  const navigation = (
+    <div className="flex flex-wrap gap-1.5 rounded-lg border bg-card p-1.5">
+      {tabs.map((tab) => (
+        <Button key={tab.key} type="button" variant={settingsTab === tab.key ? "default" : "ghost"} size="sm" onClick={() => setSettingsTab(tab.key)}>
+          {tab.label}
+        </Button>
+      ))}
+    </div>
+  )
+  if (settingsTab === "smtp" || settingsTab === "relay") {
+    return <div className="space-y-3">
+      {navigation}
+      {settings && <SMTPChannelForm key={settingsTab} settings={settings} relay={settingsTab === "relay"} canUpdate={canUpdateSettings} canTest={canTestSMTP} />}
+    </div>
+  }
   return (
     <form key={formKey} onSubmit={(event) => { event.preventDefault(); if (canUpdateSettings) save.mutate(new FormData(event.currentTarget)) }} className="space-y-3">
-      <div className="flex flex-wrap gap-1.5 rounded-lg border bg-card p-1.5">
-        {tabs.map((tab) => (
-          <Button key={tab.key} type="button" variant={settingsTab === tab.key ? "default" : "ghost"} size="sm" onClick={() => setSettingsTab(tab.key)}>
-            {tab.label}
-          </Button>
-        ))}
-      </div>
-
+      {navigation}
       {settingsTab === "base" && <Card>
         <CardHeader><CardTitle>基础设置</CardTitle></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
@@ -1742,59 +1733,6 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
           <Field name="sessionTtlHours" label="登录有效期小时" type="number" defaultValue={String(settings?.sessionTtlHours || 168)} />
           <Field name="maildirScanSeconds" label="Maildir 扫描秒数" type="number" defaultValue={String(settings?.maildirScanSeconds || 30)} />
           <SwitchRow label="允许 HTTP 调试" checked={allowInsecureHttp} onCheckedChange={setAllowInsecureHttp} className="md:col-span-2" />
-        </CardContent>
-      </Card>}
-
-      {settingsTab === "smtp" && <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <CardTitle>发信通道</CardTitle>
-            </div>
-            {canTestSMTP && <TestSMTPDialog disabled={!settings} />}
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
-            <div className="font-medium text-foreground">SMTP 发信通道</div>
-            <div>使用内置 Postfix 时填 127.0.0.1:25，用户名和密码留空。配置外部中继时使用服务商提供的主机及认证信息，开启 TLS（587 STARTTLS 或 465 TLS）。中继需支持你的发件域名；普通 Gmail 不能保证保留自建邮箱发件地址。</div>
-          </div>
-          <section className="space-y-3 rounded-lg border p-4" aria-labelledby="smtp-routing-title">
-            <h3 id="smtp-routing-title" className="font-medium">通过中继发送的收件邮箱厂商</h3>
-            <p className="text-sm text-muted-foreground">常见邮箱按国内、国外分组；其他邮箱或自建邮箱可填写收件域名，按需通过中继发送。</p>
-            <p className="text-sm text-muted-foreground">选中的厂商通过下方 SMTP 通道发送，未选中的由本机 Postfix 直接投递。选择“全部”沿用原来的全局发信方式；全部取消则全部直发。</p>
-            {[
-              { label: "通用规则", providers: [{ key: "all", label: "全部厂商" }, { key: "custom", label: "自定义域名（含自建邮箱）" }] },
-              ...["国内邮箱", "国外邮箱"].map((group) => ({ label: group, providers: smtpProviderCatalog.filter((provider) => provider.commonGroup === group) })),
-              { label: "其他已选厂商", providers: smtpProviderCatalog.filter((provider) => !provider.commonGroup && smtpRelayProviders.includes(provider.key)) },
-            ].filter((group) => group.providers.length > 0).map((group) => (
-              <div key={group.label} className="space-y-2">
-                <div className="text-sm font-medium">{group.label}</div>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {group.providers.map((provider) => (
-                    <Label key={provider.key} htmlFor={`smtp-provider-${provider.key}`} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm">
-                      <Checkbox id={`smtp-provider-${provider.key}`} checked={smtpRelayProviders.includes(provider.key)} onCheckedChange={(checked) => setSmtpRelayProviders((current) => checked === true ? (provider.key === "all" ? ["all"] : [...current.filter((key) => key !== "all" && key !== provider.key), provider.key]) : current.filter((key) => key !== provider.key))} />
-                      {provider.label}
-                    </Label>
-                  ))}
-                </div>
-              </div>
-            ))}
-            {smtpRelayProviders.includes("custom") && <Field name="smtpRelayDomains" label="收件域名（多个用逗号分隔，含自建邮箱）" value={smtpRelayDomains} onChange={(event) => setSmtpRelayDomains(event.target.value)} placeholder="example.com, example.org" required />}
-            {smtpRelayProviders.includes("custom") && <p className="text-sm text-muted-foreground">遇到其他需要中继的邮箱，可先添加其完整收件域名临时使用；不需要填写邮箱地址或网址，子域名需单独添加。</p>}
-            {!smtpRelayProviders.includes("all") && <div className="grid gap-4 md:grid-cols-2">
-              <Field name="smtpDirectHost" label="本机 Postfix 主机" value={smtpDirectHost} onChange={(event) => setSmtpDirectHost(event.target.value)} placeholder="127.0.0.1" />
-              <Field name="smtpDirectPort" label="本机 Postfix 端口" type="number" min={1} max={65535} value={smtpDirectPort} onChange={(event) => setSmtpDirectPort(event.target.value)} />
-              <p className="text-sm text-muted-foreground md:col-span-2">整合部署通常使用 127.0.0.1:25；分组件部署填写 Postfix 服务名。自定义企业域名通过 MX 识别厂商，识别暂时失败时保留队列重试。</p>
-            </div>}
-          </section>
-          <div className="grid gap-4 md:grid-cols-2">
-            <Field name="smtpHost" label="SMTP 通道主机" defaultValue={settings?.smtpHost || ""} placeholder="127.0.0.1" required={false} />
-            <Field name="smtpPort" label="SMTP 通道端口" defaultValue={settings?.smtpPort || "25"} />
-            <Field name="smtpUsername" label="中继用户名（内置 Postfix 留空）" defaultValue={settings?.smtpUsername || ""} required={false} />
-            <Field name="smtpPassword" label={settings?.smtpPasswordSet ? "中继密码（留空不变）" : "中继密码（内置 Postfix 留空）"} type="password" required={false} />
-            <SwitchRow label="外部中继强制 TLS" checked={smtpRequireTls} onCheckedChange={setSmtpRequireTls} className="md:col-span-2" />
-          </div>
         </CardContent>
       </Card>}
 
@@ -1854,42 +1792,54 @@ function SystemSettingsSection({ settings, domains, initialTab }: { settings?: S
 
       {settingsTab === "externalImap" && <Card>
         <CardHeader>
-          <CardTitle>外部 IMAP 接入</CardTitle>
+          <CardTitle>外部 IMAP · 收信同步</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
-            默认关闭。关闭后前台会隐藏外部 IMAP 接入，相关后端接口也会返回禁用。
+            用于读取其他邮箱的邮件。开启后，用户可以在「邮箱管理 → 外部邮箱」绑定账号。发信中继请使用「发信分流」。
           </div>
           <SwitchRow label="启用外部 IMAP" checked={externalImapEnabled} onCheckedChange={setExternalImapEnabled} />
           {externalImapEnabled && (
             <div className="space-y-4 border-t pt-4">
               <div className="grid gap-4 md:grid-cols-2">
-                <Field name="externalImapSecretKey" label={settings?.externalImapSecretSet ? "密码加密密钥（留空不变）" : "密码加密密钥"} type="password" required={!settings?.externalImapSecretSet} />
-                <Field name="externalImapSyncSeconds" label="后台同步间隔秒数" type="number" min={30} defaultValue={String(settings?.externalImapSyncSeconds || 300)} />
+                {settings?.externalImapSecretSet
+                  ? <p className="self-center text-sm text-muted-foreground">凭据加密密钥已设置，已有账号继续使用原密钥。</p>
+                  : <div className="space-y-2">
+                    <Field name="externalImapSecretKey" label="凭据加密密钥" type="password" autoComplete="new-password" />
+                    <p className="text-xs text-muted-foreground">请自行生成并备份一串随机密钥，用于加密外部账号凭据。不要填写邮箱密码。</p>
+                  </div>}
+                <Field name="externalImapSyncSeconds" label="同步到本地的间隔（秒，至少 30）" type="number" min={30} defaultValue={String(settings?.externalImapSyncSeconds || 300)} />
               </div>
-              <SwitchRow label="允许 localhost / 内网 / link-local IMAP 主机" checked={externalImapAllowPrivateHosts} onCheckedChange={setExternalImapAllowPrivateHosts} />
-              <Separator />
-              <div className="space-y-3">
-                <div>
-                  <div className="font-medium">Gmail OAuth2</div>
-                  <div className="text-xs text-muted-foreground">回调地址：{(settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(/\/$/, "")}/api/external-imap-oauth/gmail/callback</div>
+              <details className="space-y-3 rounded-lg border p-4">
+                <summary className="cursor-pointer font-medium">第三方授权 · Gmail 和 Outlook（可选）</summary>
+                <p className="my-3 text-sm text-muted-foreground">使用 OAuth 登录时，在相应服务商开发者后台创建应用并登记下方回调地址。使用邮箱授权码时可跳过。</p>
+                <div className="space-y-3">
+                  <div>
+                    <div className="font-medium">Gmail OAuth2</div>
+                    <div className="break-all text-xs text-muted-foreground">{settings?.publicBaseUrl ? settings.publicBaseUrl.replace(/\/$/, "") + "/api/external-imap-oauth/gmail/callback" : "请先在基础设置中填写公网访问地址"}</div>
+                  </div>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Field name="externalImapGmailClientId" label="Gmail Client ID" defaultValue={settings?.externalImapGmailClientId || ""} required={false} />
+                    <Field name="externalImapGmailClientSecret" label={settings?.externalImapGmailClientSecretSet ? "Gmail Client Secret（留空不变）" : "Gmail Client Secret"} type="password" required={false} />
+                  </div>
                 </div>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <Field name="externalImapGmailClientId" label="Gmail Client ID" defaultValue={settings?.externalImapGmailClientId || ""} required={false} />
-                  <Field name="externalImapGmailClientSecret" label={settings?.externalImapGmailClientSecretSet ? "Gmail Client Secret（留空不变）" : "Gmail Client Secret"} type="password" required={false} />
+                <Separator />
+                <div className="space-y-3">
+                  <div>
+                    <div className="font-medium">Microsoft 365 / Outlook OAuth2</div>
+                    <div className="break-all text-xs text-muted-foreground">{settings?.publicBaseUrl ? settings.publicBaseUrl.replace(/\/$/, "") + "/api/external-imap-oauth/outlook/callback" : "请先在基础设置中填写公网访问地址"}</div>
+                  </div>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Field name="externalImapOutlookClientId" label="Outlook Client ID" defaultValue={settings?.externalImapOutlookClientId || ""} required={false} />
+                    <Field name="externalImapOutlookClientSecret" label={settings?.externalImapOutlookClientSecretSet ? "Outlook Client Secret（留空不变）" : "Outlook Client Secret"} type="password" required={false} />
+                  </div>
                 </div>
-              </div>
-              <Separator />
-              <div className="space-y-3">
-                <div>
-                  <div className="font-medium">Microsoft 365 / Outlook OAuth2</div>
-                  <div className="text-xs text-muted-foreground">回调地址：{(settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(/\/$/, "")}/api/external-imap-oauth/outlook/callback</div>
-                </div>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <Field name="externalImapOutlookClientId" label="Outlook Client ID" defaultValue={settings?.externalImapOutlookClientId || ""} required={false} />
-                  <Field name="externalImapOutlookClientSecret" label={settings?.externalImapOutlookClientSecretSet ? "Outlook Client Secret（留空不变）" : "Outlook Client Secret"} type="password" required={false} />
-                </div>
-              </div>
+              </details>
+              <details className="rounded-lg border p-4" open={externalImapAllowPrivateHosts || undefined}>
+                <summary className="cursor-pointer font-medium">高级网络设置{externalImapAllowPrivateHosts && " · 已允许内网"}</summary>
+                <SwitchRow label="允许本机、内网及链路本地 IMAP 主机" checked={externalImapAllowPrivateHosts} onCheckedChange={setExternalImapAllowPrivateHosts} />
+                <p className="text-sm text-muted-foreground">通常保持关闭。开启后用户可以通过邮局连接内部 IMAP 服务。</p>
+              </details>
             </div>
           )}
         </CardContent>
@@ -2018,27 +1968,172 @@ function queryErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "读取 Maildir 同步健康失败"
 }
 
-function TestSMTPDialog({ disabled }: { disabled?: boolean }) {
+function SMTPChannelForm({ settings, relay, canUpdate, canTest }: { settings: SystemSettings; relay: boolean; canUpdate: boolean; canTest: boolean }) {
+  const qc = useQueryClient()
   const { toast } = useToast()
-  const [open, setOpen] = React.useState(false)
-  const test = useMutation({
-    mutationFn: (form: FormData) => api.testSmtp(String(form.get("to") || "")),
-    onSuccess: () => {
-      setOpen(false)
-      toast({ title: "测试邮件已发送" })
+  const [enabled, setEnabled] = React.useState(relay ? settings.smtpRelayEnabled : settings.smtpEnabled)
+  const [host, setHost] = React.useState((relay ? settings.smtpRelayHost : settings.smtpHost) || "")
+  const [port, setPort] = React.useState((relay ? settings.smtpRelayPort : settings.smtpPort) || "587")
+  const [tls, setTls] = React.useState(relay ? settings.smtpRelayRequireTls : settings.smtpRequireTls)
+  const [username, setUsername] = React.useState((relay ? settings.smtpRelayUsername : settings.smtpUsername) || "")
+  const [password, setPassword] = React.useState("")
+  const hasPassword = relay ? settings.smtpRelayPasswordSet : settings.smtpPasswordSet
+  const [directHost, setDirectHost] = React.useState(settings.smtpDirectHost || "127.0.0.1")
+  const [directPort, setDirectPort] = React.useState(settings.smtpDirectPort || "25")
+  const [smtpRelayProviders, setSmtpRelayProviders] = React.useState<string[]>(() =>
+    !settings.smtpRelayEnabled && !settings.smtpRelayHost ? [] : settings.smtpRelayProviders ?? []
+  )
+  const [smtpRelayDomains, setSmtpRelayDomains] = React.useState(settings.smtpRelayDomains || "")
+  const [dirty, setDirty] = React.useState(false)
+  const normal = relay ? settings.smtpEnabled : enabled
+  const split = relay ? enabled : settings.smtpRelayEnabled
+  const labels = smtpRelayProviders.map(key => key === "all" ? "全部外部收件人" : key === "custom" ? "自定义域名" : smtpProviderCatalog.find(p => p.key === key)?.label.split("（")[0] || key)
+  const local = (host.trim().toLowerCase() === directHost.trim().toLowerCase() && Number(port) === Number(directPort))
+    || (["localhost", "127.0.0.1", "::1", "postfix", settings.publicHostname].includes(host.trim().toLowerCase()) && [25, 465, 587, Number(directPort)].includes(Number(port)))
+  const warning = !enabled ? "" : local ? "当前地址指向本机，请填写独立的 SMTP 出口。" : relay && !labels.length ? "请至少选择一个收件厂商或自定义域名。" : !tls && (username.trim() || ["465", "587"].includes(port)) ? "使用账号、465 或 587 端口时请开启 TLS。" : ""
+  const save = useMutation({
+    mutationFn: () => api.updateSystemSettings(relay ? {
+      smtpSection: "relay", smtpRelayEnabled: enabled, smtpRelayProviders, smtpRelayDomains,
+      smtpRelayHost: host, smtpRelayPort: port, smtpRelayUsername: username, smtpRelayPassword: enabled ? password : "", smtpRelayRequireTls: tls,
+    } : {
+      smtpSection: "smtp", smtpEnabled: enabled, smtpDirectHost: directHost, smtpDirectPort: directPort,
+      smtpHost: host, smtpPort: port, smtpUsername: username, smtpPassword: enabled ? password : "", smtpRequireTls: tls,
+    }),
+    onSuccess: (data) => {
+      qc.setQueryData(["admin", "settings"], data)
+      setPassword("")
+      setSmtpRelayProviders(!data.smtpRelayEnabled && !data.smtpRelayHost ? [] : data.smtpRelayProviders ?? [])
+      setSmtpRelayDomains(data.smtpRelayDomains || "")
+      setHost((relay ? data.smtpRelayHost : data.smtpHost) || "")
+      setPort((relay ? data.smtpRelayPort : data.smtpPort) || "587")
+      setUsername((relay ? data.smtpRelayUsername : data.smtpUsername) || "")
+      setTls(relay ? data.smtpRelayRequireTls : data.smtpRequireTls)
+      setDirty(false)
+      toast({ title: relay ? "发信分流已保存" : "普通 SMTP 已保存" })
     },
-    onError: (e) => toast({ title: "发送失败", description: e.message }),
+    onError: (e) => toast({ title: "保存失败", description: e.message }),
+  })
+  const name = relay ? "smtpRelay" : "smtp"
+  return <Card>
+    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+      <CardTitle>{relay ? "按收件厂商分流" : "默认发信方式"}</CardTitle>
+      {canTest && <TestSMTPDialog disabled={dirty || save.isPending} />}
+    </CardHeader>
+    <CardContent>
+      <form className="max-w-5xl space-y-4" onChange={() => setDirty(true)} onSubmit={event => {
+        event.preventDefault()
+        if (canUpdate && !save.isPending && !warning) save.mutate()
+      }}>
+        <fieldset disabled={!canUpdate || save.isPending} className="min-w-0 space-y-4">
+          <section className="rounded-lg border bg-muted/30 px-4 pb-4">
+            <SwitchRow label={relay ? "启用独立 SMTP 中继" : "启用普通 SMTP"} checked={enabled} onCheckedChange={value => { setEnabled(value); setPassword(""); setDirty(true) }} />
+            <div className="space-y-1 text-sm leading-6 text-muted-foreground" aria-live="polite">
+              {split && <p>{labels.join("、") || "待选择厂商"} → <strong className="text-foreground">独立中继</strong> · {normal ? "明确失败后改用普通 SMTP" : "失败后报告错误，不改走本机"}</p>}
+              {(!split || !smtpRelayProviders.includes("all")) && <p>{split ? "其他外部收件人" : "全部外部收件人"} → <strong className="text-foreground">{normal ? "普通 SMTP" : "本机 Postfix 直发"}</strong></p>}
+              <p>保存发信设置后，本站邮箱交给本机。{relay ? "按收件地址预先分流，不自动判断黑名单。接收后退信或确认丢失时不会换通道重发。" : "如需只对微软、雅虎等使用中继，请在「发信分流」中设置。"}</p>
+            </div>
+          </section>
+          {relay && enabled && <section className="space-y-3 rounded-lg border p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-medium">选择要走中继的收件厂商</h3>
+              <Button type="button" variant="outline" size="sm" onClick={() => { setSmtpRelayProviders(["microsoft", "yahoo"]); setDirty(true) }}>仅微软和雅虎</Button>
+            </div>
+            {[
+              { label: "通用规则", providers: [{ key: "all", label: "全部厂商" }, { key: "custom", label: "自定义域名（含自建邮箱）" }] },
+              ...["国内邮箱", "国外邮箱"].map((group) => ({ label: group, providers: smtpProviderCatalog.filter((provider) => provider.commonGroup === group) })),
+              { label: "其他已选厂商", providers: smtpProviderCatalog.filter((provider) => !provider.commonGroup && smtpRelayProviders.includes(provider.key)) },
+            ].filter((group) => group.providers.length > 0).map((group) => (
+              <div key={group.label} className="space-y-2">
+                <div className="text-sm font-medium">{group.label}</div>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {group.providers.map((provider) => (
+                    <Label key={provider.key} htmlFor={`smtp-provider-${provider.key}`} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm">
+                      <Checkbox id={`smtp-provider-${provider.key}`} checked={smtpRelayProviders.includes(provider.key)} onCheckedChange={(checked) => {
+                        setDirty(true)
+                        setSmtpRelayProviders(current => checked === true
+                          ? (provider.key === "all" ? ["all"] : [...current.filter(key => key !== "all" && key !== provider.key), provider.key])
+                          : current.filter(key => key !== provider.key))
+                      }} />
+                      {provider.key === "yahoo" ? "雅虎（Yahoo / RocketMail / AOL）" : provider.label}
+                    </Label>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {smtpRelayProviders.includes("custom") && <Field name="smtpRelayDomains" label="收件域名（多个用逗号分隔，含自建邮箱）" value={smtpRelayDomains} onChange={(event) => setSmtpRelayDomains(event.target.value)} placeholder="example.com, example.org" required />}
+
+            <p className="text-sm text-muted-foreground">企业邮箱通过 MX 识别。自定义规则只匹配填写的完整域名，子域名需单独添加。</p>
+          </section>}
+          {enabled && <section className="space-y-3 rounded-lg border p-4">
+            <h3 className="font-medium">{relay ? "中继专用账号" : "普通 SMTP 账号"}</h3>
+            <p className="text-sm leading-6 text-muted-foreground">在{relay ? "中继" : "发信"}服务商后台验证发件域名，创建 SMTP 凭据。两条通道分别保存，互不共用密码。</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field name={name + "Host"} label="SMTP 主机" value={host} onChange={e => setHost(e.target.value)} placeholder="smtp.example.com" />
+              <Field name={name + "Port"} label="端口" type="number" min={1} max={65535} value={port} onChange={e => setPort(e.target.value)} />
+              <Field name={name + "Username"} label="用户名" autoComplete="off" value={username} onChange={e => setUsername(e.target.value)} required={false} placeholder="服务商提供的 SMTP 用户名" />
+              <Field name={name + "Password"} label={hasPassword ? "密码或授权码（留空保留）" : "密码或授权码"} type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} required={!!username.trim() && !hasPassword} />
+            </div>
+            <SwitchRow label="强制 TLS（587 STARTTLS / 465 TLS）" checked={tls} onCheckedChange={value => { setTls(value); setDirty(true) }} />
+            <details className="text-sm leading-6 text-muted-foreground">
+              <summary className="cursor-pointer font-medium text-foreground">在哪里获取账号和密码？</summary>
+              <p className="mt-2">如果使用另一台 NewSzx，请填写对方服务器的主机名、获准发件的完整邮箱地址和该邮箱密码。请勿填写服务器 root 密码或本站后台密码。</p>
+              <p>第三方服务请查找「SMTP 凭据」或「发信设置」。需要保留自建发件地址时，请确认服务商允许该域名代发。更换主机、端口或账号后需重新输入密码。</p>
+            </details>
+          </section>}
+          {!relay && <details className="rounded-lg border p-4">
+            <summary className="cursor-pointer text-sm font-medium">本机 Postfix · {directHost}:{directPort}</summary>
+            <p className="my-3 text-sm text-muted-foreground">整合部署通常使用 127.0.0.1 和端口 25，分组件部署使用 Postfix 服务名。直发不使用上方的账号密码。</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field name="smtpDirectHost" label="直发主机" value={directHost} onChange={e => setDirectHost(e.target.value)} />
+              <Field name="smtpDirectPort" label="直发端口" type="number" min={1} max={65535} value={directPort} onChange={e => setDirectPort(e.target.value)} />
+            </div>
+          </details>}
+          {warning && <p role="alert" className="text-sm text-destructive">{warning}</p>}
+          {canUpdate && <div className="flex flex-wrap items-center justify-end gap-3">
+            <p className="text-sm text-muted-foreground">{dirty ? "有未保存的修改，请先保存再检查路线或切换页面。" : "仅保存当前页，关闭通道会保留原配置。"}</p>
+            <Button disabled={!!warning || save.isPending}>{save.isPending ? "保存中..." : "保存设置"}</Button>
+          </div>}
+        </fieldset>
+      </form>
+    </CardContent>
+  </Card>
+}
+
+function TestSMTPDialog({ disabled }: { disabled?: boolean }) {
+  const [open, setOpen] = React.useState(false)
+  const [to, setTo] = React.useState("")
+  const test = useMutation({
+    mutationFn: async (send: boolean) => {
+      const result = send ? await api.testSmtp(to.trim()) : await api.previewSmtp(to.trim())
+      const routes: Record<string, string> = { direct: "本机直发", relay: "SMTP 中继", global: "普通 SMTP", smtp: "普通 SMTP", local: "本机 SMTP", fallback: "中继失败，已改用普通 SMTP" }
+      if (!routes[result.route]) throw new Error("无法确认路线，请检查服务版本")
+      return { route: routes[result.route], send, fallback: "fallback" in result && result.fallback }
+    },
   })
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={value => { setOpen(value); if (!value) { test.reset(); setTo("") } }}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline" size="sm" disabled={disabled}>测试发送</Button>
+        <Button type="button" variant="outline" size="sm" disabled={disabled}>检查路线 / 测试发送</Button>
       </DialogTrigger>
       <DialogContent>
-        <DialogHeader><DialogTitle>SMTP 测试发送</DialogTitle></DialogHeader>
-        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); test.mutate(new FormData(event.currentTarget)) }}>
-          <Field name="to" label="收件邮箱" type="email" placeholder="test@example.com" />
-          <DialogFooter><Button disabled={test.isPending}>{test.isPending ? "发送中..." : "发送"}</Button></DialogFooter>
+        <DialogHeader><DialogTitle>检查发信路线</DialogTitle></DialogHeader>
+        <form className="space-y-4" onSubmit={event => {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!test.isPending) test.mutate(false)
+        }}>
+          <p className="text-sm text-muted-foreground">预览仅检查已保存的规则，无法验证密码、出口 IP 或送达情况。点击“发送测试邮件”才会发信。</p>
+          <Field name="to" label="收件邮箱" type="email" value={to} disabled={test.isPending} onChange={e => { test.reset(); setTo(e.target.value) }} placeholder="test@rocketmail.com" />
+          {test.error && <p role="alert" className="text-sm text-destructive">{test.error.message}</p>}
+          {test.data && <div role="status" className="space-y-1 rounded-md border p-3 text-sm">
+            <div className="font-medium">{test.data.route}</div>
+            {test.data.fallback && <p>中继明确失败时改用普通 SMTP。</p>}
+            <p>{test.data.send ? "SMTP 已接受测试邮件，请检查收件箱和退信。" : "仅检查路线，未发送邮件。"}</p>
+          </div>}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" type="submit" disabled={test.isPending}>检查路线</Button>
+            <Button type="button" disabled={test.isPending || !test.data || test.data.send} onClick={() => test.mutate(true)}>发送测试邮件</Button>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -2282,7 +2377,7 @@ function RecipientDeliveryList({ recipients, deliveries, fallbackStatus }: { rec
 
 function deliveryStatusLabel(status: string) {
   switch (status) {
-    case "submitted": case "delivered": return status === "submitted" ? "已提交本地队列" : "远端已接受"
+    case "submitted": case "delivered": return status === "submitted" ? "已提交 SMTP" : "远端已接受"
     case "queued": case "sending": return "等待远端投递"
     case "deferred": return "延迟重试"
     case "bounced": return "已退信"
@@ -2332,7 +2427,7 @@ function sendAuditEventLabel(event: string) {
     case "accepted": return "已接受"
     case "queued": return "已入队"
     case "retry": return "重试"
-    case "delivered": return "已提交本地队列"
+    case "delivered": return "已提交 SMTP"
     case "failed": return "失败"
     case "canceled": return "已取消"
     default: return event || "-"

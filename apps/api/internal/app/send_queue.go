@@ -67,7 +67,7 @@ type sendQueueItem struct {
 }
 
 func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error) {
-	if strings.TrimSpace(a.config().SMTPHost) == "" {
+	if !smtpConfigured(a.config()) {
 		return "", nil
 	}
 	now := in.Now.UTC()
@@ -168,7 +168,7 @@ func (a *App) sendQueueWorker(ctx context.Context) {
 }
 
 func (a *App) processDueSendQueue(ctx context.Context) error {
-	if strings.TrimSpace(a.config().SMTPHost) == "" {
+	if !smtpConfigured(a.config()) {
 		return nil
 	}
 	if err := a.recoverStaleSendQueueItems(ctx); err != nil {
@@ -331,11 +331,14 @@ func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem,
 func (a *App) markSendQueueFailed(ctx context.Context, item sendQueueItem, sendErr error) {
 	now := a.now().UTC()
 	status := sendQueueStatusFailed
+	if errors.Is(sendErr, errSMTPUncertain) {
+		item.MaxAttempts = item.AttemptCount
+	}
 	nextAttempt := now.Add(sendRetryDelay(item.AttemptCount))
 	if item.AttemptCount >= item.MaxAttempts {
 		nextAttempt = now.Add(365 * 24 * time.Hour)
 	}
-	_, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=? WHERE id=?`, status, nextAttempt.Format(time.RFC3339Nano), sendErr.Error(), now.Format(time.RFC3339Nano), item.ID)
+	_, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,max_attempts=?,next_attempt_at=?,last_error=?,updated_at=? WHERE id=?`, status, item.MaxAttempts, nextAttempt.Format(time.RFC3339Nano), sendErr.Error(), now.Format(time.RFC3339Nano), item.ID)
 	if err != nil {
 		a.log.Warn("failed to mark send queue failed", "id", item.ID, "error", err)
 	}

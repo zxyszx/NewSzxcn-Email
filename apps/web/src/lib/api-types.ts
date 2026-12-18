@@ -255,6 +255,13 @@ export type BackupList = { enabled: boolean; telegramSet: boolean; telegramBotSe
 export type SystemSettings = {
   publicHostname: string
   publicBaseUrl: string
+  smtpEnabled: boolean
+  smtpRelayEnabled: boolean
+  smtpRelayHost: string
+  smtpRelayPort: string
+  smtpRelayUsername: string
+  smtpRelayPasswordSet: boolean
+  smtpRelayRequireTls: boolean
   smtpHost: string
   smtpPort: string
   smtpUsername: string
@@ -294,7 +301,7 @@ export type SystemSettings = {
   telegramMailboxIds: string[]
   telegramIncludeUnregistered: boolean
 }
-export type SystemSettingsPayload = Omit<SystemSettings, "smtpPasswordSet" | "turnstileSecretSet" | "externalImapSecretSet" | "externalImapGmailClientSecretSet" | "externalImapOutlookClientSecretSet" | "telegramBotTokenSet"> & { smtpPassword: string; turnstileSecretKey: string; externalImapSecretKey: string; externalImapGmailClientSecret: string; externalImapOutlookClientSecret: string; telegramBotToken: string }
+export type SystemSettingsPayload = Omit<SystemSettings, `smtp${string}` | "turnstileSecretSet" | "externalImapSecretSet" | "externalImapGmailClientSecretSet" | "externalImapOutlookClientSecretSet" | "telegramBotTokenSet"> & { smtpSection: "skip"; turnstileSecretKey: string; externalImapSecretKey: string; externalImapGmailClientSecret: string; externalImapOutlookClientSecret: string; telegramBotToken: string }
 export type TelegramPrivateChat = { chatId: string; displayName: string }
 export type TelegramPairing = { code: string; botUsername: string; deepLink: string; expiresAt: string }
 export type UserTelegramSettings = { enabled: boolean; privateChatId: string; mailboxIds: string[]; botConfigured: boolean }
@@ -305,3 +312,7 @@ export type LoginResponse = { user?: User; twoFactorRequired?: boolean; challeng
 export type RegisterPayload = { email: string; displayName: string; password: string; turnstileToken?: string; domainId?: string; localPart?: string }
 export type TwoFactorEnableResponse = { user: User; recoveryCodes: string[] }
 export type BulkMoveResult = { ok: boolean; moved: number; failed: number; message: string; items: { id: string; mailboxId?: string; ok: boolean; message: string }[] }
+
+export type SMTPChannelUpdate =
+  | ({ smtpSection: "smtp"; smtpPassword: string } & Pick<SystemSettings, "smtpEnabled" | "smtpHost" | "smtpPort" | "smtpUsername" | "smtpRequireTls" | "smtpDirectHost" | "smtpDirectPort">)
+  | ({ smtpSection: "relay"; smtpRelayPassword: string } & Pick<SystemSettings, "smtpRelayEnabled" | "smtpRelayHost" | "smtpRelayPort" | "smtpRelayUsername" | "smtpRelayRequireTls" | "smtpRelayProviders" | "smtpRelayDomains">)

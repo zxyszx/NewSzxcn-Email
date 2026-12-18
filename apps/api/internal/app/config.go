@@ -25,6 +25,14 @@ type Config struct {
 	ResetAdminPasswordOnStart       bool
 	PublicHostname                  string
 	PublicBaseURL                   string
+	SMTPSplit                       bool
+	SMTPEnabled                     bool
+	SMTPRelayEnabled                bool
+	SMTPRelayHost                   string
+	SMTPRelayPort                   string
+	SMTPRelayUsername               string
+	SMTPRelayPassword               string
+	SMTPRelayRequireTLS             bool
 	SMTPHost                        string
 	SMTPPort                        string
 	SMTPUsername                    string
