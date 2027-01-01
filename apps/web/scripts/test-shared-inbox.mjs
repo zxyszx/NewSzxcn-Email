@@ -14,6 +14,9 @@ async function testRecognition() {
   }).outputText.replaceAll("export ", "")
   await page.addScriptTag({ content: source })
   const cases = [
+    [{ subject: "Netflix：您的登录代码", snippet: "输入此代码登录 输入此代码登录 0382 在您的设备上输入以上代码，以登录 Netflix。此代码将于 15 分钟后失效。" }, "0382"],
+    [{ subject: "Netflix：您的登录代码", bodyHtml: "<h1>输入此代码登录</h1><div>0382</div><p>请不要与非同住者分享此代码。</p>" }, "0382"],
+    [{ subject: "Netflix：您的登入代碼", bodyText: "輸入此代碼以登入 0382" }, "0382"],
     [{ snippet: "Use 0123 to sign in" }, "0123"],
     [{ subject: "Netflix 登入代碼", bodyHtml: '<style>.logo{width:1000px}</style><span hidden>1234</span><div style="display:none">2345</div><b>003456</b><p>© 2026 Netflix</p>' }, "003456"],
     [{ subject: "Netflix 登录验证码", snippet: "您的验证码是095633。" }, "095633"],
@@ -25,6 +28,8 @@ async function testRecognition() {
       { from: "info@netflix.com.example.org" }, { from: "Netflix <info@fakenetflix.com>" },
       { subject: "Your Netflix sign-in code 012345-01", snippet: "" },
       { subject: "Netflix 登录验证码", snippet: "如非本人请重置密码，验证码 012345" },
+      { subject: "您的 Netflix 临时访问代码", snippet: "输入此代码登录 0382" },
+      { subject: "Netflix：您的登录代码", snippet: "输入此代码登录 0382 或 8491" },
       { subject: "Invoice 123456" }, { subject: "Password reset verification code" },
       { subject: "Netflix 登录密码" }, { subject: "Netflix 同戶更新驗證碼" },
       { subject: "Your verification code", snippet: "Invoice 123456" },
@@ -49,7 +54,7 @@ async function testList(width, theme) {
     </style></head><body><div class="mobile">手机模板</div><div class="desktop">桌面模板</div>
     <table style="width:640px;min-width:640px"><tr><td nowrap><div style="width:600px">Sign-in code</div>
     <div>012345</div></td></tr></table><p>https://example.test/${"a".repeat(140)}</p></body></html>`
-  const second = { ...first, id: "second", subject: "Netflix 登录验证码", snippet: "您的验证码是 0123" }
+  const second = { ...first, id: "second", subject: "Netflix：您的登录代码", snippet: "输入此代码登录 输入此代码登录 0123" }
   const invoice = { ...second, id: "invoice", subject: "Invoice 123456" }
   const more = { ...second, id: "more", snippet: "验证码 008899" }
   const ambiguous = { ...first, id: "ambiguous", subject: "Netflix 登入代碼", snippet: "代碼 004321" }
@@ -128,7 +133,7 @@ async function testList(width, theme) {
   await page.getByRole("heading", { name: ambiguous.subject }).waitFor()
   if (width < 768) await button("返回列表").click()
   assert.equal(await button(/004321/).count(), 0)
-  const snippet = page.getByText("您的验证码是 0123", { exact: true }).first()
+  const snippet = page.getByText(second.snippet, { exact: true }).first()
   const box = await snippet.boundingBox()
   await page.mouse.click(box.x + 10, box.y + 5)
   await page.getByRole("heading", { name: second.subject }).waitFor()

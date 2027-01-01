@@ -45,7 +45,8 @@ export function netflixLoginCode(mail: Mail): string | undefined {
   if (position >= intent.length) return
   const before = content.slice(0, position).trimEnd()
   const after = content.slice(position + code.length).trimStart()
-  if (/(?:\bcode(?: to (?:sign|log) in)?|验证码|驗證碼|代碼|代码|登[录錄入][码碼])(?: is|为|為|是)?[：:，,。. !]*$/i.test(before)
+  if (/(?:输入|輸入)\s*(?:此|该|該)\s*(?:代码|代碼)\s*(?:以)?登[录錄入][：:。!！ ]*$/.test(before)
+    || /(?:\bcode(?: to (?:sign|log) in)?|验证码|驗證碼|代碼|代码|登[录錄入][码碼])(?: is|为|為|是)?[：:，,。. !]*$/i.test(before)
     || /(?:\buse|\benter|输入|輸入)[:： ]*$/i.test(before)
     || /^(?:is your (?:netflix )?(?:(?:sign|log)[ -]?in |verification )?code|[为為]您的登[录錄入](?:验证码|驗證碼|代碼))/i.test(after)) return code
 }

@@ -60,6 +60,8 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { useToast } from "@/hooks/use-toast"
 import { hasPermission } from "@/lib/permissions"
 import { isDemoMode } from "@/lib/demo"
+import { CopyLoginCode } from "@/components/copy-login-code"
+import { netflixLoginCode } from "@/lib/shared-inbox-code"
 import { fitNarrowMail } from "@/lib/mail-frame-style"
 import { bindMailFrameLinks } from "@/lib/mail-links"
 
@@ -884,6 +886,24 @@ export function MailPage() {
   }, [mailRefreshInterval, publicSettings.data?.mailAutoRefresh, qc])
 
   const selected = detail.data
+  const selectedCode = React.useMemo(() => selected && netflixLoginCode(selected), [selected])
+  const [rejectedCodes, setRejectedCodes] = React.useState<ReadonlySet<string>>(() => new Set())
+  React.useEffect(() => {
+    if (!selected || selected.id !== selectedId) return
+    const preview = netflixLoginCode({ from: selected.from, subject: selected.subject, snippet: selected.snippet })
+    if (preview && preview !== selectedCode) {
+      setRejectedCodes(ids => ids.has(selected.id) ? ids : new Set(ids).add(selected.id))
+    }
+  }, [selected, selectedId, selectedCode])
+
+  function loginCodeFor(message: MailMessage) {
+    if (mailView === "unknown" || rejectedCodes.has(message.id)) return
+    const preview = netflixLoginCode(message)
+    if (message.id !== selectedId) return preview
+    if (detail.isError) return
+    if (selected?.id !== message.id || selected.mailboxId !== message.mailboxId) return preview
+    return !preview || preview === selectedCode ? selectedCode : undefined
+  }
   const allMessages = (mailView === "external" ? externalMessages.data?.pages : mailView === "unknown" ? unknownMessages.data?.pages : messages.data?.pages)?.flatMap((page) => page.items || []) || []
   const visibleMessages = allMessages.filter((message) => {
     if (!messageMatchesAdvancedSearch(message, advancedSearch)) return false
@@ -1988,6 +2008,7 @@ export function MailPage() {
     <MailQueryFailure error={mailMessagesError} onRetry={() => { void refetchMessages() }} />
   ) : compactMailLayout ? (
     <CompactMailView
+      loginCodeFor={loginCodeFor}
       key={`${mailView}:${mailView === "folder" ? folder : mailView === "label" ? selectedLabelId : selectedExternalAccountId}`}
       title={viewTitle}
       currentFolder={mailView === "folder" ? folder : undefined}
@@ -2090,7 +2111,7 @@ export function MailPage() {
             {visibleMessages.map((m, index) => {
               const group = messageDateGroup(m.receivedAt)
               const previousGroup = index > 0 ? messageDateGroup(visibleMessages[index - 1].receivedAt) : ""
-              return <React.Fragment key={m.id}>{group !== previousGroup && <div className="mail-date-group">{group}</div>}<MessageRow message={m} active={selectedId === m.id} checked={compactSelectedIds.includes(m.id)} scheduled={scheduledDraftIds.has(m.id)} onCheckedChange={(checked) => toggleCompactSelect(m.id, checked)} onClick={() => openMessage(m.id)} onContextMenu={(event) => openMessageContextMenu(event, m)} onStar={() => star.mutate({ id: m.id, starred: !m.isStarred })} onArchive={() => move.mutate({ id: m.id, folder: m.folder === "Archive" ? "Inbox" : "Archive" })} onTrash={() => m.folder === "Trash" ? confirmDeleteMessage(m) : move.mutate({ id: m.id, folder: "Trash" })} onToggleRead={() => markRead.mutate({ id: m.id, read: !m.isRead })} canOrganize={canOrganizeMail && mailView !== "unknown"} /></React.Fragment>
+              return <React.Fragment key={m.id}>{group !== previousGroup && <div className="mail-date-group">{group}</div>}<MessageRow code={loginCodeFor(m)} message={m} active={selectedId === m.id} checked={compactSelectedIds.includes(m.id)} scheduled={scheduledDraftIds.has(m.id)} onCheckedChange={(checked) => toggleCompactSelect(m.id, checked)} onClick={() => openMessage(m.id)} onContextMenu={(event) => openMessageContextMenu(event, m)} onStar={() => star.mutate({ id: m.id, starred: !m.isStarred })} onArchive={() => move.mutate({ id: m.id, folder: m.folder === "Archive" ? "Inbox" : "Archive" })} onTrash={() => m.folder === "Trash" ? confirmDeleteMessage(m) : move.mutate({ id: m.id, folder: "Trash" })} onToggleRead={() => markRead.mutate({ id: m.id, read: !m.isRead })} canOrganize={canOrganizeMail && mailView !== "unknown"} /></React.Fragment>
             })}
             {!mailMessagesLoading && visibleMessages.length === 0 && <div className="grid min-h-[170px] place-items-center px-8 py-12 text-center text-base text-muted-foreground">{emptyMessage}</div>}
             {!mailMessagesLoading && hasMoreMessages && (
@@ -3470,6 +3491,7 @@ function RenameFolderDialog({ item, pending, onOpenChange, onRename }: { item: E
 }
 
 function CompactMailView({
+  loginCodeFor,
   title,
   currentFolder,
   icon,
@@ -3519,6 +3541,7 @@ function CompactMailView({
   title: string
   currentFolder?: string
   icon?: React.ReactNode
+  loginCodeFor: (message: MailMessage) => string | undefined
   messages: MailMessage[]
   total: number
   selectedIds: string[]
@@ -3625,7 +3648,7 @@ function CompactMailView({
       </div>
       <ScrollArea className="min-h-0 flex-1">
         {loading && <MessageSkeleton />}
-        {messages.map((message) => <CompactMessageRow key={message.id} message={message} active={selectedId === message.id} checked={selectedIds.includes(message.id)} scheduled={scheduledDraftIds.has(message.id)} onCheckedChange={(checked) => onToggleSelected(message.id, checked)} onClick={() => onSelect(message.id)} onContextMenu={(event) => onContextMenu(event, message)} onStar={() => onStar(message)} canOrganize={canOrganize} />)}
+        {messages.map((message) => <CompactMessageRow code={loginCodeFor(message)} key={message.id} message={message} active={selectedId === message.id} checked={selectedIds.includes(message.id)} scheduled={scheduledDraftIds.has(message.id)} onCheckedChange={(checked) => onToggleSelected(message.id, checked)} onClick={() => onSelect(message.id)} onContextMenu={(event) => onContextMenu(event, message)} onStar={() => onStar(message)} canOrganize={canOrganize} />)}
         {!loading && messages.length === 0 && <div className="p-8 text-center text-sm text-muted-foreground">{emptyMessage}</div>}
         {!loading && hasMore && (
           <div className="border-b p-4 text-center">
@@ -4008,7 +4031,7 @@ function MailHtmlFrame({ message }: { message: MailMessage }) {
   )
 }
 
-function CompactMessageRow({ message, active, checked, scheduled, onCheckedChange, onClick, onContextMenu, onStar, canOrganize }: { message: MailMessage; active: boolean; checked: boolean; scheduled?: boolean; onCheckedChange: (checked: boolean) => void; onClick: () => void; onContextMenu: (event: React.MouseEvent) => void; onStar: () => void; canOrganize: boolean }) {
+function CompactMessageRow({ code, message, active, checked, scheduled, onCheckedChange, onClick, onContextMenu, onStar, canOrganize }: { code?: string; message: MailMessage; active: boolean; checked: boolean; scheduled?: boolean; onCheckedChange: (checked: boolean) => void; onClick: () => void; onContextMenu: (event: React.MouseEvent) => void; onStar: () => void; canOrganize: boolean }) {
   const visibleLabels = (message.labels || []).slice(0, 2)
   const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
   const senderName = senderDisplayName(message)
@@ -4039,6 +4062,7 @@ function CompactMessageRow({ message, active, checked, scheduled, onCheckedChang
             </div>
           </div>
           <div className="mt-1 flex min-w-0 items-center gap-2 sm:mt-0">
+            {code && <CopyLoginCode key={code} code={code} />}
             <span className="truncate font-normal text-foreground/80" title={messageSubject(message)}>{messageSubject(message)}</span>
             {scheduled && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal">已定时</Badge>}
             {visibleLabels.map((label) => <MailLabelBadge key={label.id} label={label} />)}
@@ -4463,6 +4487,7 @@ function AddressList({ values, empty = "无" }: { values: string[]; empty?: stri
 }
 
 function MessageRow({
+  code,
   message,
   active,
   checked,
@@ -4476,6 +4501,7 @@ function MessageRow({
   onToggleRead,
   canOrganize,
 }: {
+  code?: string
   message: MailMessage
   active: boolean
   checked: boolean
@@ -4513,6 +4539,7 @@ function MessageRow({
         <div className="mail-message-primary mb-1 flex min-w-0 items-center gap-1.5 overflow-hidden">
             <div className="min-w-0 truncate text-[13px] font-medium" title={senderTitle(message)}>{senderName}</div>
             {!message.isRead && <span className="h-2 w-2 shrink-0 rounded-full bg-primary" aria-label="未读" />}
+            {code && <CopyLoginCode key={code} code={code} />}
         </div>
         <time dateTime={message.receivedAt || message.sentAt} title={messageFullDate(message)} className="mail-message-date shrink-0 whitespace-nowrap text-right text-[11px] font-semibold tabular-nums text-foreground/80">{messageDisplayDate(message)}</time>
         <div className="mail-message-subject-row col-span-2 flex min-w-0 items-center gap-2">
