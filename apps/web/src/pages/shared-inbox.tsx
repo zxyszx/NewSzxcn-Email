@@ -1,11 +1,13 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import DOMPurify from "dompurify"
-import { ArrowLeft, Download, FileText, Inbox, Mail, Paperclip, RefreshCcw, ShieldCheck } from "lucide-react"
-import { sharedInboxApi, type SharedInboxMessage } from "@/lib/api"
+import { ArrowLeft, Check, Copy, KeyRound, Download, FileText, Inbox, Mail, Paperclip, RefreshCcw, ShieldCheck } from "lucide-react"
+import { netflixLoginCode } from "@/lib/shared-inbox-code"
+import { ApiError, sharedInboxApi, type SharedInboxMessage } from "@/lib/api"
 import { cn, formatBytes } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { fitNarrowMail } from "@/lib/mail-frame-style"
 import { bindMailFrameLinks } from "@/lib/mail-links"
 
 const tokenStorageKey = "newszxcn:shared-inbox-token"
@@ -38,6 +40,7 @@ function protectedEmailHTML(html: string) {
   const sanitized = DOMPurify.sanitize(html, {
     ADD_ATTR: ["style", "align", "valign", "bgcolor", "border", "cellpadding", "cellspacing", "width", "height"],
     ADD_TAGS: ["style", "center", "font"],
+    WHOLE_DOCUMENT: true,
   })
   const document = new DOMParser().parseFromString(sanitized, "text/html")
   document.querySelectorAll("img").forEach((img) => {
@@ -67,7 +70,8 @@ function SharedMessageBody({ html, text }: { html?: string; text?: string }) {
     const resize = () => {
       const doc = frame.contentDocument
       if (!doc) return
-      setHeight(Math.max(160, Math.ceil(Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight))))
+      fitNarrowMail(doc)
+      setHeight(Math.max(160, Math.ceil(Math.max(doc.body?.scrollHeight || 0, doc.body?.offsetHeight || 0))))
     }
     const attach = () => {
       if (!frame.contentDocument) return
@@ -93,8 +97,54 @@ function SharedMessageBody({ html, text }: { html?: string; text?: string }) {
     : <pre className="whitespace-pre-wrap break-words p-4 font-sans text-sm leading-7 sm:p-5">{text}</pre>
 }
 
+function CopyLoginCode({ code }: { code: string }) {
+  const [status, setStatus] = React.useState<"idle" | "pending" | "success" | "failed">("idle")
+  React.useEffect(() => {
+    if (status !== "success" && status !== "failed") return
+    const timer = window.setTimeout(() => setStatus("idle"), 1800)
+    return () => window.clearTimeout(timer)
+  }, [status])
+
+  async function copy() {
+    if (status === "pending") return
+    setStatus("pending")
+    try {
+      await navigator.clipboard.writeText(code)
+      setStatus("success")
+    } catch {
+      setStatus("failed")
+    }
+  }
+
+  const copied = status === "success"
+  const feedback = copied ? "已复制" : status === "failed" ? "复制失败" : ""
+  return (
+    <Button type="button" variant="outline" onClick={copy} aria-label={`${feedback || "复制验证码"} ${code}`}
+      className={cn(
+        "relative h-[22px] shrink-0 gap-1.5 rounded-md px-2 py-0 text-xs text-foreground hover:text-foreground after:absolute after:inset-x-0 after:-top-0.5 after:-bottom-2 [&_svg]:size-[13px]",
+        copied
+          ? "border-green-600/35 bg-green-100 hover:bg-green-100 dark:border-green-400/40 dark:bg-green-400/15 dark:hover:bg-green-400/15 [&_svg]:text-green-700 dark:[&_svg]:text-green-400"
+          : "border-foreground/20 bg-foreground/[0.03] hover:bg-foreground/10"
+      )}>
+      <KeyRound className={copied ? undefined : "text-primary"} />
+      <span aria-live="polite" className={status === "failed" ? "text-destructive" : "sr-only"}>{feedback}</span>
+      <strong className="font-mono text-xs tracking-wide">{code}</strong>
+      {copied ? <Check /> : <Copy className="text-muted-foreground" />}
+    </Button>
+  )
+}
+
 export function SharedInboxPage() {
-  const [token] = React.useState(consumeShareToken)
+  const [token, setToken] = React.useState(consumeShareToken)
+  React.useEffect(() => {
+    const changeShare = () => setToken(consumeShareToken())
+    window.addEventListener("hashchange", changeShare)
+    return () => window.removeEventListener("hashchange", changeShare)
+  }, [])
+  return <SharedInbox key={token} token={token} />
+}
+
+function SharedInbox({ token }: { token: string }) {
   const [selectedID, setSelectedID] = React.useState("")
   const [extraItems, setExtraItems] = React.useState<SharedInboxMessage[]>([])
   const [nextCursor, setNextCursor] = React.useState("")
@@ -106,6 +156,7 @@ export function SharedInboxPage() {
     queryFn: () => sharedInboxApi.messages(token),
     enabled: !!token,
     retry: false,
+    gcTime: 0,
   })
   const allItems = React.useMemo(() => [...(messages.data?.items || []), ...extraItems], [extraItems, messages.data?.items])
   const selected = useQuery({
@@ -113,21 +164,45 @@ export function SharedInboxPage() {
     queryFn: () => sharedInboxApi.message(token, selectedID),
     enabled: !!token && !!selectedID,
     retry: false,
+    gcTime: 0,
   })
+
+  const snippetCodes = React.useMemo(() => allItems.map(item => netflixLoginCode(item)), [allItems])
+  const detail = selected.data?.id === selectedID ? selected.data : undefined
+  const detailCode = React.useMemo(() => detail && netflixLoginCode(detail), [detail])
+  // Remember only IDs when the full message contradicts its preview. Switching
+  // rows must not bring back a rejected code from a truncated snippet.
+  const [rejected, setRejected] = React.useState<ReadonlySet<string>>(() => new Set())
+  React.useEffect(() => {
+    if (!detail) return
+    const preview = snippetCodes[allItems.findIndex(item => item.id === detail.id)]
+    if (preview && preview !== detailCode) {
+      setRejected(ids => ids.has(detail.id) ? ids : new Set(ids).add(detail.id))
+    }
+  }, [allItems, snippetCodes, detail, detailCode])
+
+  const { refetch } = messages
+  React.useEffect(() => {
+    // A missing message can also mean the entire share was revoked.
+    if (selected.error instanceof ApiError && [401, 403, 404].includes(selected.error.status)) void refetch()
+  }, [selected.error, refetch])
 
   React.useEffect(() => {
     setExtraItems([])
     setNextCursor(messages.data?.nextCursor || "")
-    if (messages.data?.items.length && !selectedID) setSelectedID(messages.data.items[0].id)
-  }, [messages.data])
+    setSelectedID(id => messages.data?.items.some(item => item.id === id) ? id : messages.data?.items[0]?.id || "")
+  }, [messages.data, messages.dataUpdatedAt])
 
   async function loadMore() {
     if (!nextCursor || loadingMore) return
     setLoadingMore(true)
     try {
       const page = await sharedInboxApi.messages(token, nextCursor)
-      setExtraItems((items) => [...items, ...page.items.filter((item) => !items.some((existing) => existing.id === item.id))])
+      const existing = new Set(allItems.map(item => item.id))
+      setExtraItems(items => [...items, ...page.items.filter(item => !existing.has(item.id))])
       setNextCursor(page.nextCursor || "")
+    } catch {
+      await refetch()
     } finally {
       setLoadingMore(false)
     }
@@ -152,22 +227,33 @@ export function SharedInboxPage() {
           <div className="grid size-9 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground"><Mail className="h-5 w-5" /></div>
           <div className="min-w-0"><h1 className="truncate text-sm font-semibold sm:text-base">{messages.data?.mailboxAddress || "分享收件箱"}</h1><p className="truncate text-xs text-muted-foreground">{messages.data ? shareWindowLabel(messages.data.windowMinutes) : "加载中"}</p></div>
         </div>
-        <div className="flex items-center gap-2"><span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"><ShieldCheck className="h-4 w-4" />只读分享</span><Button type="button" variant="outline" size="icon" aria-label="刷新邮件" title="刷新邮件" disabled={messages.isFetching} onClick={() => { setExtraItems([]); setSelectedID(""); void messages.refetch() }}><RefreshCcw className={cn("h-4 w-4", messages.isFetching && "animate-spin")} /></Button></div>
+        <div className="flex items-center gap-2"><span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"><ShieldCheck className="h-4 w-4" />只读分享</span><Button type="button" variant="outline" size="icon" aria-label="刷新邮件" title="刷新邮件" disabled={messages.isFetching || loadingMore} onClick={() => { setExtraItems([]); setSelectedID(""); setMobileDetail(false); void messages.refetch() }}><RefreshCcw className={cn("h-4 w-4", messages.isFetching && "animate-spin")} /></Button></div>
       </header>
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] md:grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
         <section className={cn("min-h-0 min-w-0 border-r bg-card", mobileDetail && "hidden md:block")} aria-label="邮件列表">
           <div className="flex h-12 items-center justify-between border-b px-4"><div className="flex items-center gap-2 text-sm font-semibold"><Inbox className="h-4 w-4" />最新邮件</div><span className="text-xs text-muted-foreground">{allItems.length} 封</span></div>
           <div className="h-[calc(100%_-_3rem)] min-w-0 overflow-x-hidden overflow-y-auto">
             {messages.isLoading && <div className="space-y-3 p-4"><Skeleton className="h-20 w-full" /><Skeleton className="h-20 w-full" /><Skeleton className="h-20 w-full" /></div>}
-            {allItems.map((item) => (
-              <Button key={item.id} type="button" variant="ghost" className={cn("block h-auto min-w-0 max-w-full w-full overflow-hidden whitespace-normal rounded-none border-b px-4 py-3 text-left hover:bg-muted/40", item.id === selectedID && "bg-muted")} onClick={() => { setSelectedID(item.id); setMobileDetail(true) }}>
-                <div className="flex min-w-0 items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate font-medium">{item.fromName || item.from}</span><time className="shrink-0 text-xs tabular-nums text-muted-foreground">{messageTime(item.receivedAt)}</time></div>
-                <div className="mt-1 flex min-w-0 items-center gap-1.5"><span className="min-w-0 truncate text-sm">{item.subject || "（无主题）"}</span>{item.hasAttachments && <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}</div>
-                <p className="mt-1 truncate text-xs text-muted-foreground">{item.snippet}</p>
-              </Button>
-            ))}
+            {allItems.map((item, index) => {
+              const active = item.id === selectedID
+              const preview = snippetCodes[index]
+              const code = active && detail ? detailCode : preview
+              const canCopy = code && !rejected.has(item.id) && !(active && selected.isError) && (!preview || preview === code)
+              return (
+                <div key={item.id} className={cn("relative border-b px-4 pb-2 pt-3 hover:bg-muted/40", active && "bg-muted")}>
+                  <Button type="button" variant="ghost" className="block h-auto w-full rounded-none p-0 text-left hover:bg-transparent after:absolute after:inset-0" onClick={() => { setSelectedID(item.id); setMobileDetail(true) }}>
+                    <span className="flex items-center justify-between gap-3 text-sm"><span className="truncate">{item.fromName || item.from}</span><time className="shrink-0 text-xs tabular-nums text-muted-foreground">{messageTime(item.receivedAt)}</time></span>
+                    <span className="mt-1 flex items-center gap-1.5"><span className="truncate text-sm">{item.subject || "（无主题）"}</span>{item.hasAttachments && <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}</span>
+                  </Button>
+                  <div className="mt-0.5 flex h-[22px] items-center gap-2">
+                    {canCopy && <CopyLoginCode key={code} code={code} />}
+                    <p className="pointer-events-none min-w-0 truncate text-xs text-muted-foreground">{item.snippet}</p>
+                  </div>
+                </div>
+              )
+            })}
             {!messages.isLoading && allItems.length === 0 && <div className="px-6 py-16 text-center text-sm text-muted-foreground">当前分享范围内没有邮件</div>}
-            {nextCursor && <div className="p-4"><Button type="button" variant="outline" className="w-full" disabled={loadingMore} onClick={loadMore}>{loadingMore ? "加载中" : "加载更多"}</Button></div>}
+            {nextCursor && <div className="p-4"><Button type="button" variant="outline" className="w-full" disabled={loadingMore || messages.isFetching} onClick={loadMore}>{loadingMore ? "加载中" : "加载更多"}</Button></div>}
           </div>
         </section>
         <section className={cn("min-h-0 min-w-0 bg-background", !mobileDetail && "hidden md:block")} aria-label="邮件详情">
@@ -177,7 +263,7 @@ export function SharedInboxPage() {
               <Button type="button" variant="ghost" size="sm" className="-ml-2 mb-3 md:hidden" onClick={() => setMobileDetail(false)}><ArrowLeft className="h-4 w-4" />返回列表</Button>
               {selected.isLoading && <div className="space-y-4"><Skeleton className="h-8 w-2/3" /><Skeleton className="h-16 w-full" /><Skeleton className="h-72 w-full" /></div>}
               {selected.isError && <div className="rounded-md border p-6 text-center text-sm text-muted-foreground">该邮件已不在当前分享范围内。</div>}
-              {selected.data && <>
+              {!selected.isError && selected.data && <>
                 <h2 className="break-words text-xl font-semibold sm:text-2xl">{selected.data.subject || "（无主题）"}</h2>
                 <div className="mt-4 border-b pb-4 text-sm leading-6"><div className="font-medium">{selected.data.fromName || selected.data.from}</div><div className="break-all text-muted-foreground">{selected.data.fromName ? selected.data.from : ""}</div><div className="text-muted-foreground">{new Date(selected.data.receivedAt).toLocaleString("zh-CN", { hour12: false })} · {selected.data.folder}</div></div>
                 <div className="mt-5 min-w-0 overflow-hidden rounded-md border bg-white text-black">

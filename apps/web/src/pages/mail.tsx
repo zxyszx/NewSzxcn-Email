@@ -60,6 +60,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { useToast } from "@/hooks/use-toast"
 import { hasPermission } from "@/lib/permissions"
 import { isDemoMode } from "@/lib/demo"
+import { fitNarrowMail } from "@/lib/mail-frame-style"
 import { bindMailFrameLinks } from "@/lib/mail-links"
 
 const folderIcons: Record<string, React.ReactNode> = { inbox: <Inbox className="h-4 w-4" />, sent: <Send className="h-4 w-4" />, drafts: <FileText className="h-4 w-4" />, archive: <Archive className="h-4 w-4" />, spam: <Ban className="h-4 w-4" />, trash: <Trash2 className="h-4 w-4" /> }
@@ -3948,6 +3949,7 @@ function MailHtmlFrame({ message }: { message: MailMessage }) {
   const resize = React.useCallback(() => {
     const doc = iframeRef.current?.contentDocument
     if (!doc) return
+    fitNarrowMail(doc)
     const body = doc.body
     // The document height includes the iframe viewport and prevents short mail from shrinking.
     const nextHeight = Math.max(80, Math.ceil(Math.max(body?.scrollHeight || 0, body?.offsetHeight || 0)))
